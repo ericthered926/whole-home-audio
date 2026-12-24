@@ -31,7 +31,8 @@ This repository includes a root `hacs.json` for Home Assistant's built-in **Mark
 
 For local testing, copy `custom_components/whole_home_audio/` into your HA config's
 `custom_components/` directory, restart Home Assistant, and add **Whole Home Audio**
-under **Settings → Devices & Services**.
+under **Settings → Devices & Services**. See **[docs/setup.md](docs/setup.md)** for
+full step-by-step configuration, entity reference, and dashboard/HomeKit tips.
 
 Before publishing to the Marketplace catalog:
 - Update `codeowners`, `documentation`, and `issue_tracker` in `manifest.json`.
