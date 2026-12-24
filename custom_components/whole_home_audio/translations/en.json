@@ -1,0 +1,81 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Add Audio Stream",
+        "description": "Name the stream and optionally pick an amp integration to pre-fill its zone media players and inputs.",
+        "data": {
+          "stream_name": "Stream name",
+          "amp_integration": "Amp integration (optional — pre-fills zones and sources)"
+        }
+      },
+      "stream": {
+        "title": "Stream Settings",
+        "description": "Choose which zones belong to this stream and which input/source they should switch to.",
+        "data": {
+          "zone_entities": "Amp zone media players",
+          "source_name": "Amp input / source name",
+          "backing_player": "Backing media player (optional, e.g. AirPlay/Cast)",
+          "wake_zones": "Auto-wake zones when playback starts (optional)",
+          "idle_timeout_s": "Auto-sleep delay in seconds (0 = immediate)",
+          "startup_volume": "Default wake volume (0.0–1.0)",
+          "max_volume": "Maximum allowed volume cap (0.05–1.0)",
+          "volume_mode": "Volume behavior across joined rooms",
+          "create_join_switches": "Create per-zone join switches",
+          "power_sensor": "Power sensor for auto on/off (optional, e.g. turntable plug)"
+        }
+      },
+      "power": {
+        "title": "Power Sensor Thresholds",
+        "description": "Configure sustained wattage thresholds for automatic ON/OFF (e.g. a turntable smart plug).",
+        "data": {
+          "power_on_watts": "Power ON threshold (W)",
+          "power_off_watts": "Power OFF threshold (W)",
+          "power_on_debounce_s": "Power ON sustained delay (s)",
+          "power_off_debounce_s": "Power OFF sustained delay (s)"
+        }
+      }
+    },
+    "error": {
+      "empty_name": "Enter a stream name.",
+      "no_zones": "Select at least one zone media player.",
+      "invalid_wake_zones": "Auto-wake zones must be a subset of the selected amp zones."
+    },
+    "abort": {
+      "already_configured": "A stream with this name is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Stream Options",
+        "data": {
+          "zone_entities": "Amp zone media players",
+          "source_name": "Amp input / source name",
+          "backing_player": "Backing media player (optional)",
+          "wake_zones": "Auto-wake zones when playback starts (optional)",
+          "idle_timeout_s": "Auto-sleep delay in seconds (0 = immediate)",
+          "startup_volume": "Default wake volume (0.0–1.0)",
+          "max_volume": "Maximum allowed volume cap (0.05–1.0)",
+          "volume_mode": "Volume behavior across joined rooms",
+          "create_join_switches": "Create per-zone join switches",
+          "power_sensor": "Power sensor for auto on/off (optional)"
+        }
+      },
+      "power": {
+        "title": "Power Sensor Thresholds",
+        "description": "Configure sustained wattage thresholds for automatic ON/OFF.",
+        "data": {
+          "power_on_watts": "Power ON threshold (W)",
+          "power_off_watts": "Power OFF threshold (W)",
+          "power_on_debounce_s": "Power ON sustained delay (s)",
+          "power_off_debounce_s": "Power OFF sustained delay (s)"
+        }
+      }
+    },
+    "error": {
+      "no_zones": "Select at least one zone media player.",
+      "invalid_wake_zones": "Auto-wake zones must be a subset of the selected amp zones."
+    }
+  }
+}

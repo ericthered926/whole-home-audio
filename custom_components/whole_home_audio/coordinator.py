@@ -1,0 +1,385 @@
+"""Core stream-grouping coordinator (no direct Home Assistant imports).
+
+Injects a minimal ``HaAdapter`` so all grouping, relative-delta volume,
+auto-wake/sleep, and smart-plug debounce logic runs cleanly in unit tests
+without requiring Home Assistant Core.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from .mixer import ProportionalMixer
+
+_LOGGER = logging.getLogger(__name__)
+
+_OFF_STATES = frozenset({"off", "unavailable", "unknown", ""})
+_INACTIVE_BACKING_STATES = frozenset({"paused", "idle", "off", "standby", "unavailable", "unknown", ""})
+
+
+@dataclass(frozen=True)
+class EntitySnapshot:
+    state: str
+    attributes: dict[str, Any] = field(default_factory=dict)
+
+
+class HaAdapter(Protocol):
+    def get_state(self, entity_id: str) -> EntitySnapshot | None: ...
+    async def call_service(self, domain: str, service: str, data: dict[str, Any]) -> None: ...
+
+
+@dataclass(frozen=True)
+class StreamSettings:
+    stream_name: str
+    source_name: str
+    zone_entities: tuple[str, ...]
+    backing_player: str = ""
+    wake_zones: tuple[str, ...] = ()
+    idle_timeout_s: float = 900.0
+    startup_volume: float = 0.35
+    max_volume: float = 1.0
+    volume_mode: str = "relative"  # "relative" | "sync" | "independent"
+    create_join_switches: bool = True
+    power_sensor: str = ""
+    power_on_watts: float = 5.0
+    power_off_watts: float = 1.0
+    power_on_debounce_s: float = 10.0
+    power_off_debounce_s: float = 60.0
+    power_on_delay_s: float = 0.25
+
+
+class StreamCoordinator:
+    """Coordinates amp zone media_players around one shared input/source."""
+
+    def __init__(self, settings: StreamSettings, adapter: HaAdapter) -> None:
+        self.settings = settings
+        self.adapter = adapter
+        self.mixer = ProportionalMixer(max_volume=settings.max_volume)
+        self._last_master_volume: float | None = None
+        self._idle_task: asyncio.Task | None = None
+        self._plug_state = "unknown"
+        self._plug_task: asyncio.Task | None = None
+        self._listeners: list[Callable[[], None]] = []
+
+    # -- listeners & lifecycle ----------------------------------------------
+
+    def add_listener(self, callback: Callable[[], None]) -> Callable[[], None]:
+        self._listeners.append(callback)
+
+        def _remove() -> None:
+            if callback in self._listeners:
+                self._listeners.remove(callback)
+
+        return _remove
+
+    def notify(self) -> None:
+        for cb in list(self._listeners):
+            cb()
+
+    async def shutdown(self) -> None:
+        for task in (self._idle_task, self._plug_task):
+            if task is not None and not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+        self._idle_task = None
+        self._plug_task = None
+
+    # -- state queries ------------------------------------------------------
+
+    def _is_zone_on_source(self, entity_id: str) -> bool:
+        snap = self.adapter.get_state(entity_id)
+        if snap is None or snap.state in _OFF_STATES:
+            return False
+        return snap.attributes.get("source") == self.settings.source_name
+
+    def active_zones(self) -> list[str]:
+        """Configured zone entities currently powered on this stream's source."""
+        return [z for z in self.settings.zone_entities if self._is_zone_on_source(z)]
+
+    def is_zone_joined(self, entity_id: str) -> bool:
+        return entity_id in self.settings.zone_entities and self._is_zone_on_source(entity_id)
+
+    def master_volume(self) -> float | None:
+        """Current representative volume (0.0..1.0) across active zones."""
+        active = self.active_zones()
+        if not active:
+            return self._last_master_volume
+        levels: list[float] = []
+        for z in active:
+            lvl = self._current_zone_volume(z)
+            if lvl is not None:
+                levels.append(lvl)
+        if not levels:
+            return self._last_master_volume
+        return round(sum(levels) / len(levels), 3)
+
+    def is_muted(self) -> bool | None:
+        active = self.active_zones()
+        if not active:
+            return None
+        muted_flags = []
+        for z in active:
+            snap = self.adapter.get_state(z)
+            if snap is not None:
+                muted_flags.append(bool(snap.attributes.get("is_volume_muted", False)))
+        return all(muted_flags) if muted_flags else None
+
+    def _current_zone_volume(self, entity_id: str) -> float | None:
+        snap = self.adapter.get_state(entity_id)
+        if snap is not None:
+            raw = snap.attributes.get("volume_level")
+            if isinstance(raw, (int, float)):
+                return float(raw)
+        return self.mixer.get(entity_id)
+
+    def remember_zone_volume(self, entity_id: str) -> None:
+        """Record a zone's latest positive volume so waking restores it."""
+        if entity_id not in self.settings.zone_entities:
+            return
+        snap = self.adapter.get_state(entity_id)
+        if snap is None or snap.state in _OFF_STATES:
+            return
+        raw = snap.attributes.get("volume_level")
+        if isinstance(raw, (int, float)) and float(raw) > 0.0:
+            self.mixer.set_level(entity_id, float(raw))
+
+    # -- zone grouping & power ----------------------------------------------
+
+    async def join_zones(self, entity_ids: list[str] | tuple[str, ...]) -> None:
+        """Power on and switch requested configured zones onto this stream's source."""
+        allowed = set(self.settings.zone_entities)
+        active = set(self.active_zones())
+        targets = [z for z in dict.fromkeys(entity_ids) if z in allowed and z not in active]
+        for zone in targets:
+            snap = self.adapter.get_state(zone)
+            was_off = snap is None or snap.state in _OFF_STATES
+            if was_off:
+                await self.adapter.call_service("media_player", "turn_on", {"entity_id": zone})
+                if self.settings.power_on_delay_s > 0:
+                    await asyncio.sleep(self.settings.power_on_delay_s)
+            await self.adapter.call_service(
+                "media_player",
+                "select_source",
+                {"entity_id": zone, "source": self.settings.source_name},
+            )
+            live_vol = self._current_zone_volume(zone)
+            if was_off or live_vol is None:
+                remembered = self.mixer.get(zone)
+                base_vol = (
+                    remembered
+                    if remembered is not None and remembered > 0.0
+                    else self.settings.startup_volume
+                )
+                vol = round(min(max(0.0, base_vol), self.settings.max_volume), 3)
+                await self.adapter.call_service(
+                    "media_player",
+                    "volume_set",
+                    {"entity_id": zone, "volume_level": vol},
+                )
+                self.mixer.set_level(zone, vol)
+            else:
+                self.mixer.set_level(zone, live_vol)
+        if targets:
+            self.notify()
+
+    async def unjoin_zones(self, entity_ids: list[str] | tuple[str, ...]) -> None:
+        """Power off requested zones that are currently on this stream's source."""
+        active = set(self.active_zones())
+        targets = [z for z in dict.fromkeys(entity_ids) if z in active]
+        for zone in targets:
+            await self.adapter.call_service("media_player", "turn_off", {"entity_id": zone})
+        if targets:
+            self.notify()
+
+    async def turn_on(self) -> None:
+        """Wake configured ``wake_zones`` onto this stream's source."""
+        if self.settings.wake_zones:
+            await self.join_zones(self.settings.wake_zones)
+        self.notify()
+
+    async def turn_off(self) -> None:
+        """Power down all zones currently on this stream's source."""
+        await self._cancel_idle_task()
+        await self.unjoin_zones(self.active_zones())
+
+    async def all_zones_off(self) -> None:
+        """Power down every configured amp zone regardless of source."""
+        await self._cancel_idle_task()
+        for zone in self.settings.zone_entities:
+            await self.adapter.call_service("media_player", "turn_off", {"entity_id": zone})
+        self.notify()
+
+    async def set_mute(self, muted: bool) -> None:
+        for zone in self.active_zones():
+            await self.adapter.call_service(
+                "media_player",
+                "volume_mute",
+                {"entity_id": zone, "is_volume_muted": muted},
+            )
+        self.notify()
+
+    # -- relative-delta volume ----------------------------------------------
+
+    async def set_volume(self, level: float, *, from_backing: bool = False) -> None:
+        """Apply a volume change according to ``volume_mode``.
+
+        - ``relative``: shift active zones by the same delta (preserves balance).
+        - ``sync``: set every active zone to ``level``.
+        - ``independent``: ignore coordinated volume changes completely.
+        """
+        level = max(0.0, min(self.settings.max_volume, float(level)))
+        if self.settings.volume_mode == "independent":
+            return
+        active = self.active_zones()
+        if not active:
+            self._last_master_volume = level
+            return
+
+        # Keep mixer seeded from live HA state so keypad adjustments aren't lost.
+        for zone in active:
+            live = self._current_zone_volume(zone)
+            if live is not None:
+                self.mixer.set_level(zone, live)
+
+        prev = self._last_master_volume
+        if prev is None:
+            if from_backing:
+                # First reading from backing player: establish baseline, no jump.
+                self._last_master_volume = level
+                return
+            # Explicit user drag on the grouped slider: baseline from current mean.
+            current = [self.mixer.get(z) for z in active]
+            known = [v for v in current if v is not None]
+            prev = (sum(known) / len(known)) if known else level
+
+        self._last_master_volume = level
+        if self.settings.volume_mode == "sync":
+            for zone in active:
+                self.mixer.set_level(zone, level)
+                await self.adapter.call_service(
+                    "media_player",
+                    "volume_set",
+                    {"entity_id": zone, "volume_level": self.mixer.get(zone)},
+                )
+            self.notify()
+            return
+
+        delta = level - prev
+        if abs(delta) < 1e-4:
+            return
+
+        updated = self.mixer.apply_delta(delta, only=set(active))
+        for zone, new_level in updated.items():
+            await self.adapter.call_service(
+                "media_player",
+                "volume_set",
+                {"entity_id": zone, "volume_level": new_level},
+            )
+        self.notify()
+
+    # -- backing media_player events ----------------------------------------
+
+    async def handle_backing_state(
+        self,
+        old_state: str | None,
+        new_state: str,
+        new_volume: float | None = None,
+    ) -> None:
+        was_playing = old_state == "playing"
+        is_playing = new_state == "playing"
+
+        if is_playing and not was_playing:
+            await self._cancel_idle_task()
+            self._last_master_volume = new_volume
+            if self.settings.wake_zones:
+                await self.join_zones(self.settings.wake_zones)
+            self.notify()
+            return
+
+        if was_playing and new_state in _INACTIVE_BACKING_STATES:
+            await self._start_idle_sleep()
+            self.notify()
+            return
+
+        if is_playing and isinstance(new_volume, (int, float)):
+            await self.set_volume(float(new_volume), from_backing=True)
+        # Always notify so backing player metadata (title/artist/art) refreshes
+        # even when volume is unchanged or volume_mode is "independent".
+        self.notify()
+
+    async def _start_idle_sleep(self) -> None:
+        await self._cancel_idle_task()
+        timeout = self.settings.idle_timeout_s
+        if timeout <= 0:
+            await self.unjoin_zones(self.active_zones())
+            return
+        self._idle_task = asyncio.create_task(self._idle_sleep(timeout))
+
+    async def _idle_sleep(self, timeout: float) -> None:
+        try:
+            await asyncio.sleep(timeout)
+        except asyncio.CancelledError:
+            return
+        self._idle_task = None
+        await self.unjoin_zones(self.active_zones())
+
+    async def _cancel_idle_task(self) -> None:
+        if self._idle_task is not None and not self._idle_task.done():
+            self._idle_task.cancel()
+            try:
+                await self._idle_task
+            except asyncio.CancelledError:
+                pass
+        self._idle_task = None
+
+    # -- optional power sensor hook (e.g. turntable smart plug) -------------
+
+    async def handle_power_reading(self, raw_state: str) -> None:
+        try:
+            watts = float(raw_state)
+        except (TypeError, ValueError):
+            _LOGGER.debug("ignoring non-numeric power sensor value %r", raw_state)
+            return
+
+        if watts >= self.settings.power_on_watts:
+            candidate, delay, action = "on", self.settings.power_on_debounce_s, self.turn_on
+        elif watts <= self.settings.power_off_watts:
+            candidate, delay, action = "off", self.settings.power_off_debounce_s, self.turn_off
+        else:
+            self._plug_state = "unknown"
+            await self._cancel_plug_task()
+            return
+
+        # Re-arm on every message so only sustained readings trigger actions.
+        if self._plug_task is not None and not self._plug_task.done():
+            self._plug_task.cancel()
+        self._plug_state = candidate
+        self._plug_task = asyncio.create_task(self._plug_debounced(candidate, delay, action))
+
+    async def _plug_debounced(
+        self,
+        candidate: str,
+        delay: float,
+        action: Callable[[], Any],
+    ) -> None:
+        try:
+            await asyncio.sleep(delay)
+        except asyncio.CancelledError:
+            return
+        if self._plug_state == candidate:
+            await action()
+
+    async def _cancel_plug_task(self) -> None:
+        if self._plug_task is not None and not self._plug_task.done():
+            self._plug_task.cancel()
+            try:
+                await self._plug_task
+            except asyncio.CancelledError:
+                pass
+        self._plug_task = None

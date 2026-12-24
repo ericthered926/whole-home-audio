@@ -1,0 +1,11 @@
+{
+  "domain": "whole_home_audio",
+  "name": "Whole Home Audio",
+  "codeowners": [],
+  "config_flow": true,
+  "documentation": "https://github.com/OWNER/whole_home_audio",
+  "integration_type": "helper",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/OWNER/whole_home_audio/issues",
+  "version": "0.1.0"
+}
