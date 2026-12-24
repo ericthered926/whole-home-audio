@@ -58,7 +58,8 @@ class StreamCoordinator:
         self.settings = settings
         self.adapter = adapter
         self.mixer = ProportionalMixer(max_volume=settings.max_volume)
-        self._last_master_volume: float | None = None
+        self._lock = asyncio.Lock()
+        self._last_backing_volume: float | None = None
         self._idle_task: asyncio.Task | None = None
         self._plug_state = "unknown"
         self._plug_task: asyncio.Task | None = None
@@ -109,14 +110,14 @@ class StreamCoordinator:
         """Current representative volume (0.0..1.0) across active zones."""
         active = self.active_zones()
         if not active:
-            return self._last_master_volume
+            return None
         levels: list[float] = []
         for z in active:
             lvl = self._current_zone_volume(z)
             if lvl is not None:
                 levels.append(lvl)
         if not levels:
-            return self._last_master_volume
+            return None
         return round(sum(levels) / len(levels), 3)
 
     def is_muted(self) -> bool | None:
@@ -153,6 +154,10 @@ class StreamCoordinator:
 
     async def join_zones(self, entity_ids: list[str] | tuple[str, ...]) -> None:
         """Power on and switch requested configured zones onto this stream's source."""
+        async with self._lock:
+            await self._join_zones_locked(entity_ids)
+
+    async def _join_zones_locked(self, entity_ids: list[str] | tuple[str, ...]) -> None:
         allowed = set(self.settings.zone_entities)
         active = set(self.active_zones())
         targets = [z for z in dict.fromkeys(entity_ids) if z in allowed and z not in active]
@@ -190,6 +195,10 @@ class StreamCoordinator:
 
     async def unjoin_zones(self, entity_ids: list[str] | tuple[str, ...]) -> None:
         """Power off requested zones that are currently on this stream's source."""
+        async with self._lock:
+            await self._unjoin_zones_locked(entity_ids)
+
+    async def _unjoin_zones_locked(self, entity_ids: list[str] | tuple[str, ...]) -> None:
         active = set(self.active_zones())
         targets = [z for z in dict.fromkeys(entity_ids) if z in active]
         for zone in targets:
@@ -199,46 +208,56 @@ class StreamCoordinator:
 
     async def turn_on(self) -> None:
         """Wake configured ``wake_zones`` onto this stream's source."""
-        if self.settings.wake_zones:
-            await self.join_zones(self.settings.wake_zones)
-        self.notify()
+        async with self._lock:
+            if self.settings.wake_zones:
+                await self._join_zones_locked(self.settings.wake_zones)
+            self.notify()
 
     async def turn_off(self) -> None:
         """Power down all zones currently on this stream's source."""
-        await self._cancel_idle_task()
-        await self.unjoin_zones(self.active_zones())
+        async with self._lock:
+            await self._cancel_idle_task()
+            await self._unjoin_zones_locked(self.active_zones())
 
     async def all_zones_off(self) -> None:
         """Power down every configured amp zone regardless of source."""
-        await self._cancel_idle_task()
-        for zone in self.settings.zone_entities:
-            await self.adapter.call_service("media_player", "turn_off", {"entity_id": zone})
-        self.notify()
+        async with self._lock:
+            await self._cancel_idle_task()
+            for zone in self.settings.zone_entities:
+                await self.adapter.call_service("media_player", "turn_off", {"entity_id": zone})
+            self.notify()
 
     async def set_mute(self, muted: bool) -> None:
-        for zone in self.active_zones():
-            await self.adapter.call_service(
-                "media_player",
-                "volume_mute",
-                {"entity_id": zone, "is_volume_muted": muted},
-            )
-        self.notify()
+        async with self._lock:
+            for zone in self.active_zones():
+                await self.adapter.call_service(
+                    "media_player",
+                    "volume_mute",
+                    {"entity_id": zone, "is_volume_muted": muted},
+                )
+            self.notify()
 
-    # -- relative-delta volume ----------------------------------------------
+    # -- coordinated volume -------------------------------------------------
 
     async def set_volume(self, level: float, *, from_backing: bool = False) -> None:
         """Apply a volume change according to ``volume_mode``.
 
         - ``relative``: shift active zones by the same delta (preserves balance).
-        - ``sync``: set every active zone to ``level``.
+        - ``sync``: set every active zone to the target volume (clamped to ``max_volume``).
         - ``independent``: ignore coordinated volume changes completely.
         """
-        level = max(0.0, min(self.settings.max_volume, float(level)))
+        async with self._lock:
+            await self._set_volume_locked(level, from_backing=from_backing)
+
+    async def _set_volume_locked(self, level: float, *, from_backing: bool = False) -> None:
         if self.settings.volume_mode == "independent":
             return
+        raw = max(0.0, min(1.0, float(level)))
+        capped = round(min(raw, self.settings.max_volume), 3)
         active = self.active_zones()
         if not active:
-            self._last_master_volume = level
+            if from_backing:
+                self._last_backing_volume = raw
             return
 
         # Keep mixer seeded from live HA state so keypad adjustments aren't lost.
@@ -247,33 +266,44 @@ class StreamCoordinator:
             if live is not None:
                 self.mixer.set_level(zone, live)
 
-        prev = self._last_master_volume
-        if prev is None:
-            if from_backing:
+        if from_backing:
+            prev = self._last_backing_volume
+            self._last_backing_volume = raw
+            if prev is None:
                 # First reading from backing player: establish baseline, no jump.
-                self._last_master_volume = level
                 return
-            # Explicit user drag on the grouped slider: baseline from current mean.
-            current = [self.mixer.get(z) for z in active]
-            known = [v for v in current if v is not None]
-            prev = (sum(known) / len(known)) if known else level
-
-        self._last_master_volume = level
-        if self.settings.volume_mode == "sync":
-            for zone in active:
-                self.mixer.set_level(zone, level)
-                await self.adapter.call_service(
-                    "media_player",
-                    "volume_set",
-                    {"entity_id": zone, "volume_level": self.mixer.get(zone)},
-                )
-            self.notify()
+            delta = raw - prev
+            if abs(delta) < 1e-4:
+                return
+            if self.settings.volume_mode == "sync":
+                await self._set_all_active_locked(active, capped)
+                return
+            await self._apply_delta_locked(active, delta)
             return
 
-        delta = level - prev
+        # Explicit drag on the HA stream slider: never overwrite backing baseline.
+        if self.settings.volume_mode == "sync":
+            await self._set_all_active_locked(active, capped)
+            return
+
+        known = [v for z in active if (v := self.mixer.get(z)) is not None]
+        current_mean = (sum(known) / len(known)) if known else capped
+        delta = capped - current_mean
         if abs(delta) < 1e-4:
             return
+        await self._apply_delta_locked(active, delta)
 
+    async def _set_all_active_locked(self, active: list[str], target: float) -> None:
+        for zone in active:
+            self.mixer.set_level(zone, target)
+            await self.adapter.call_service(
+                "media_player",
+                "volume_set",
+                {"entity_id": zone, "volume_level": self.mixer.get(zone)},
+            )
+        self.notify()
+
+    async def _apply_delta_locked(self, active: list[str], delta: float) -> None:
         updated = self.mixer.apply_delta(delta, only=set(active))
         for zone, new_level in updated.items():
             await self.adapter.call_service(
@@ -291,43 +321,49 @@ class StreamCoordinator:
         new_state: str,
         new_volume: float | None = None,
     ) -> None:
-        was_playing = old_state == "playing"
-        is_playing = new_state == "playing"
+        async with self._lock:
+            was_playing = old_state == "playing"
+            is_playing = new_state == "playing"
 
-        if is_playing and not was_playing:
-            await self._cancel_idle_task()
-            self._last_master_volume = new_volume
-            if self.settings.wake_zones:
-                await self.join_zones(self.settings.wake_zones)
+            if is_playing and not was_playing:
+                await self._cancel_idle_task()
+                self._last_backing_volume = (
+                    max(0.0, min(1.0, float(new_volume)))
+                    if isinstance(new_volume, (int, float))
+                    else None
+                )
+                if self.settings.wake_zones:
+                    await self._join_zones_locked(self.settings.wake_zones)
+                self.notify()
+                return
+
+            if was_playing and new_state in _INACTIVE_BACKING_STATES:
+                await self._start_idle_sleep_locked()
+                self.notify()
+                return
+
+            if is_playing and isinstance(new_volume, (int, float)):
+                await self._set_volume_locked(float(new_volume), from_backing=True)
+            # Always notify so backing player metadata (title/artist/art) refreshes
+            # even when volume is unchanged or volume_mode is "independent".
             self.notify()
-            return
 
-        if was_playing and new_state in _INACTIVE_BACKING_STATES:
-            await self._start_idle_sleep()
-            self.notify()
-            return
-
-        if is_playing and isinstance(new_volume, (int, float)):
-            await self.set_volume(float(new_volume), from_backing=True)
-        # Always notify so backing player metadata (title/artist/art) refreshes
-        # even when volume is unchanged or volume_mode is "independent".
-        self.notify()
-
-    async def _start_idle_sleep(self) -> None:
+    async def _start_idle_sleep_locked(self) -> None:
         await self._cancel_idle_task()
         timeout = self.settings.idle_timeout_s
         if timeout <= 0:
-            await self.unjoin_zones(self.active_zones())
+            await self._unjoin_zones_locked(self.active_zones())
             return
         self._idle_task = asyncio.create_task(self._idle_sleep(timeout))
 
     async def _idle_sleep(self, timeout: float) -> None:
         try:
             await asyncio.sleep(timeout)
+            async with self._lock:
+                self._idle_task = None
+                await self._unjoin_zones_locked(self.active_zones())
         except asyncio.CancelledError:
             return
-        self._idle_task = None
-        await self.unjoin_zones(self.active_zones())
 
     async def _cancel_idle_task(self) -> None:
         if self._idle_task is not None and not self._idle_task.done():

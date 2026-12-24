@@ -364,3 +364,61 @@ async def test_backing_metadata_update_notifies_even_without_volume_change():
     await coord.handle_backing_state("playing", "playing", new_volume=0.40)
     assert notifications == 1
     await coord.shutdown()
+
+
+async def test_slider_drag_and_backing_volume_keep_separate_baselines():
+    """Regression: dragging HA slider must not collide with backing-player baseline."""
+    ha = FakeHaAdapter()
+    ha.set_state("media_player.kitchen", "off")
+    ha.set_state("media_player.back_porch", "off")
+    coord = StreamCoordinator(_settings(startup_volume=0.35), ha)
+
+    # Backing player starts at 0.80; zones wake at 0.35.
+    await coord.handle_backing_state("idle", "playing", new_volume=0.80)
+    assert coord.master_volume() == 0.35
+
+    # User drags HA slider up from 0.35 -> 0.45 (+0.10), must NOT mute.
+    await coord.set_volume(0.45, from_backing=False)
+    assert ha.get_state("media_player.kitchen").attributes["volume_level"] == 0.45
+    assert ha.get_state("media_player.back_porch").attributes["volume_level"] == 0.45
+
+    # Next phone volume tap (0.80 -> 0.85, +0.05) applies pure +0.05 delta.
+    await coord.handle_backing_state("playing", "playing", new_volume=0.85)
+    assert ha.get_state("media_player.kitchen").attributes["volume_level"] == 0.50
+    assert ha.get_state("media_player.back_porch").attributes["volume_level"] == 0.50
+    await coord.shutdown()
+
+
+async def test_backing_delta_works_above_max_volume_cap():
+    """Regression: turning phone down from 0.80 -> 0.70 must work even when max_volume=0.65."""
+    ha = FakeHaAdapter()
+    ha.set_state("media_player.kitchen", "on", source="AirPlay", volume_level=0.50)
+    coord = StreamCoordinator(_settings(max_volume=0.65), ha)
+
+    await coord.handle_backing_state("playing", "playing", new_volume=0.80)  # baseline
+    await coord.handle_backing_state("playing", "playing", new_volume=0.70)  # -0.10
+    assert ha.get_state("media_player.kitchen").attributes["volume_level"] == 0.40
+    await coord.shutdown()
+
+
+async def test_concurrent_backing_events_serialized_during_power_on_delay():
+    """Regression: volume event arriving during turn_on delay waits for join to finish."""
+    ha = FakeHaAdapter()
+    ha.set_state("media_player.kitchen", "off")
+    coord = StreamCoordinator(
+        _settings(
+            wake_zones=("media_player.kitchen",),
+            startup_volume=0.35,
+            power_on_delay_s=0.03,
+        ),
+        ha,
+    )
+
+    t1 = asyncio.create_task(coord.handle_backing_state("idle", "playing", new_volume=0.50))
+    await asyncio.sleep(0.005)
+    t2 = asyncio.create_task(coord.handle_backing_state("playing", "playing", new_volume=0.60))
+    await asyncio.gather(t1, t2)
+
+    assert ha.get_state("media_player.kitchen").attributes["source"] == "AirPlay"
+    assert ha.get_state("media_player.kitchen").attributes["volume_level"] == 0.45
+    await coord.shutdown()

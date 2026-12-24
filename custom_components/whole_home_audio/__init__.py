@@ -98,7 +98,8 @@ _UNJOIN_SCHEMA = vol.Schema(
     {
         vol.Required("entity_id"): cv.entity_ids,
         vol.Required(ATTR_ZONES): cv.entity_ids,
-    }
+    },
+    extra=vol.ALLOW_EXTRA,
 )
 
 
@@ -183,7 +184,15 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a Whole Home Audio stream entry."""
     coordinator: StreamCoordinator = entry.runtime_data
     await coordinator.shutdown()
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded and not [
+        other
+        for other in hass.config_entries.async_entries(DOMAIN)
+        if other.entry_id != entry.entry_id
+    ]:
+        if hass.services.has_service(DOMAIN, SERVICE_UNJOIN):
+            hass.services.async_remove(DOMAIN, SERVICE_UNJOIN)
+    return unloaded
 
 
 async def _async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
