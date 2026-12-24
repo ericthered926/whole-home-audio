@@ -237,9 +237,20 @@ def _validate_stream(user_input: dict[str, Any]) -> dict[str, str]:
     zones = set(user_input.get(CONF_ZONE_ENTITIES) or [])
     if not zones:
         return {"base": "no_zones"}
+    backing = user_input.get(CONF_BACKING_PLAYER)
+    if backing and backing in zones:
+        return {"base": "backing_in_zones"}
     wake = set(user_input.get(CONF_WAKE_ZONES) or [])
     if not wake.issubset(zones):
         return {"base": "invalid_wake_zones"}
+    return {}
+
+
+def _validate_power(user_input: dict[str, Any]) -> dict[str, str]:
+    on_w = float(user_input.get(CONF_POWER_ON_WATTS, DEFAULT_POWER_ON_WATTS))
+    off_w = float(user_input.get(CONF_POWER_OFF_WATTS, DEFAULT_POWER_OFF_WATTS))
+    if off_w >= on_w:
+        return {"base": "invalid_power_thresholds"}
     return {}
 
 
@@ -298,12 +309,19 @@ class WholeHomeAudioConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_power(
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
+        errors: dict[str, str] = {}
         if user_input is not None:
-            self._data.update(user_input)
-            return self.async_create_entry(title=self._data[CONF_STREAM_NAME], data=self._data)
+            errors = _validate_power(user_input)
+            if not errors:
+                self._data.update(user_input)
+                return self.async_create_entry(title=self._data[CONF_STREAM_NAME], data=self._data)
+            defaults = {**self._data, **user_input}
+        else:
+            defaults = self._data
         return self.async_show_form(
             step_id="power",
-            data_schema=_power_schema(self._data),
+            data_schema=_power_schema(defaults),
+            errors=errors,
         )
 
     @staticmethod
@@ -344,11 +362,18 @@ class WholeHomeAudioOptionsFlow(config_entries.OptionsFlow):
     async def async_step_power(
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
+        errors: dict[str, str] = {}
         existing = self.config_entry.options or self.config_entry.data
         if user_input is not None:
-            self._pending.update(user_input)
-            return self.async_create_entry(title="", data=self._pending)
+            errors = _validate_power(user_input)
+            if not errors:
+                self._pending.update(user_input)
+                return self.async_create_entry(title="", data=self._pending)
+            defaults = user_input
+        else:
+            defaults = existing
         return self.async_show_form(
             step_id="power",
-            data_schema=_power_schema(existing),
+            data_schema=_power_schema(defaults),
+            errors=errors,
         )

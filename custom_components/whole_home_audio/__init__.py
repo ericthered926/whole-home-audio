@@ -187,7 +187,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded and not [
         other
-        for other in hass.config_entries.async_entries(DOMAIN)
+        for other in hass.config_entries.async_loaded_entries(DOMAIN)
         if other.entry_id != entry.entry_id
     ]:
         if hass.services.has_service(DOMAIN, SERVICE_UNJOIN):

@@ -422,3 +422,169 @@ async def test_concurrent_backing_events_serialized_during_power_on_delay():
     assert ha.get_state("media_player.kitchen").attributes["source"] == "AirPlay"
     assert ha.get_state("media_player.kitchen").attributes["volume_level"] == 0.45
     await coord.shutdown()
+
+
+async def test_power_sensor_periodic_polling_fires_once_and_respects_manual_override():
+    """Regression: periodic plug polls faster than debounce must still fire,
+    and must not fight manual turn_off while the turntable stays above threshold."""
+    ha = FakeHaAdapter()
+    ha.set_state("media_player.kitchen", "off")
+    coord = StreamCoordinator(
+        _settings(
+            source_name="Vinyl",
+            backing_player="",
+            wake_zones=("media_player.kitchen",),
+            power_sensor="sensor.turntable_power",
+            power_on_watts=5.0,
+            power_off_watts=1.0,
+            power_on_debounce_s=0.05,
+            power_off_debounce_s=0.05,
+        ),
+        ha,
+    )
+
+    # Periodic ON reports every 20ms (< 50ms debounce) must still complete.
+    for _ in range(4):
+        await coord.handle_power_reading("8.5")
+        await asyncio.sleep(0.02)
+    assert ha.get_state("media_player.kitchen").state == "on"
+    assert ha.get_state("media_player.kitchen").attributes["source"] == "Vinyl"
+
+    # Non-numeric reading ("unavailable") is ignored without breaking state.
+    await coord.handle_power_reading("unavailable")
+
+    # User manually turns Kitchen OFF while plug keeps reporting 8.5W -> must stay OFF.
+    await coord.turn_off()
+    assert ha.get_state("media_player.kitchen").state == "off"
+    ha.calls.clear()
+    await coord.handle_power_reading("8.5")
+    await asyncio.sleep(0.07)
+    assert ha.calls == []
+    assert ha.get_state("media_player.kitchen").state == "off"
+
+    # Re-join manually, then periodic OFF reports every 20ms (< 50ms debounce) -> turns OFF once.
+    await coord.join_zones(["media_player.kitchen"])
+    assert ha.get_state("media_player.kitchen").state == "on"
+    for _ in range(4):
+        await coord.handle_power_reading("0.3")
+        await asyncio.sleep(0.02)
+    assert ha.get_state("media_player.kitchen").state == "off"
+
+    # Additional OFF reports do not re-fire turn_off.
+    ha.calls.clear()
+    await coord.handle_power_reading("0.2")
+    await asyncio.sleep(0.07)
+    assert ha.calls == []
+    await coord.shutdown()
+
+
+async def test_join_batches_turn_on_with_single_settle_delay():
+    import time
+
+    ha = FakeHaAdapter()
+    for zone in ZONES:
+        ha.set_state(zone, "off")
+    coord = StreamCoordinator(_settings(power_on_delay_s=0.04), ha)
+
+    start = time.monotonic()
+    await coord.join_zones(ZONES)
+    elapsed = time.monotonic() - start
+
+    # All 3 turn_on calls happen before the first select_source, sharing one delay.
+    services = [c[1] for c in ha.calls]
+    assert services[:3] == ["turn_on", "turn_on", "turn_on"]
+    assert services[3] == "select_source"
+    assert elapsed < 0.10  # single ~0.04s sleep, well below 3 * 0.04s = 0.12s
+    await coord.shutdown()
+
+
+async def test_join_unjoin_filtering_and_empty_wake_zones():
+    ha = FakeHaAdapter()
+    ha.set_state("media_player.kitchen", "off")
+    ha.set_state("media_player.back_porch", "on", source="Vinyl", volume_level=0.4)
+    ha.set_state("media_player.unconfigured", "off")
+    coord = StreamCoordinator(_settings(wake_zones=()), ha)
+
+    # Empty wake_zones: turn_on is a safe no-op.
+    await coord.turn_on()
+    assert ha.calls == []
+
+    # Unconfigured zone is ignored by join_zones.
+    await coord.join_zones(["media_player.unconfigured"])
+    assert ha.calls == []
+
+    # unjoin_zones ignores off zones and zones on another source.
+    await coord.unjoin_zones(["media_player.kitchen", "media_player.back_porch"])
+    assert ha.calls == []
+    assert ha.get_state("media_player.back_porch").state == "on"
+    await coord.shutdown()
+
+
+async def test_master_volume_and_is_muted_queries():
+    ha = FakeHaAdapter()
+    ha.set_state("media_player.kitchen", "off")
+    ha.set_state("media_player.back_porch", "off")
+    coord = StreamCoordinator(_settings(), ha)
+
+    assert coord.master_volume() is None
+    assert coord.is_muted() is None
+
+    ha.set_state("media_player.kitchen", "on", source="AirPlay", volume_level=0.20, is_volume_muted=True)
+    ha.set_state("media_player.back_porch", "on", source="AirPlay", volume_level=0.50, is_volume_muted=False)
+    assert coord.master_volume() == 0.35
+    assert coord.is_muted() is False
+
+    ha.set_state("media_player.back_porch", "on", source="AirPlay", volume_level=0.50, is_volume_muted=True)
+    assert coord.is_muted() is True
+    await coord.shutdown()
+
+
+async def test_backing_sync_mode_baseline_cap_and_no_spam():
+    ha = FakeHaAdapter()
+    ha.set_state("media_player.kitchen", "on", source="AirPlay", volume_level=0.20)
+    ha.set_state("media_player.back_porch", "on", source="AirPlay", volume_level=0.40)
+    coord = StreamCoordinator(_settings(volume_mode="sync", max_volume=0.60), ha)
+
+    # First reading sets baseline without jumping.
+    await coord.handle_backing_state("playing", "playing", new_volume=0.50)
+    assert ha.calls == []
+
+    # Unchanged volume does not spam volume_set.
+    await coord.handle_backing_state("playing", "playing", new_volume=0.50)
+    assert ha.calls == []
+
+    # Higher reading flattens both active zones to capped max_volume (0.60).
+    await coord.handle_backing_state("playing", "playing", new_volume=0.80)
+    assert ha.get_state("media_player.kitchen").attributes["volume_level"] == 0.60
+    assert ha.get_state("media_player.back_porch").attributes["volume_level"] == 0.60
+    await coord.shutdown()
+
+
+async def test_shutdown_cancels_active_timers_and_listener_unsubscribe():
+    ha = FakeHaAdapter()
+    ha.set_state("media_player.kitchen", "on", source="AirPlay", volume_level=0.35)
+    coord = StreamCoordinator(
+        _settings(idle_timeout_s=0.05, power_off_debounce_s=0.05),
+        ha,
+    )
+
+    events = 0
+    unsub = coord.add_listener(lambda: None)
+    def _inc() -> None:
+        nonlocal events
+        events += 1
+    unsub_inc = coord.add_listener(_inc)
+
+    coord.notify()
+    assert events == 1
+    unsub_inc()
+    unsub()
+    coord.notify()
+    assert events == 1
+
+    # Arm both idle and plug timers, then shut down before they fire.
+    await coord.handle_backing_state("playing", "paused")
+    await coord.handle_power_reading("0.2")
+    await coord.shutdown()
+    await asyncio.sleep(0.08)
+    assert ha.get_state("media_player.kitchen").state == "on"

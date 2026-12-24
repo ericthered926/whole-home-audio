@@ -62,6 +62,7 @@ class StreamCoordinator:
         self._last_backing_volume: float | None = None
         self._idle_task: asyncio.Task | None = None
         self._plug_state = "unknown"
+        self._plug_applied: str | None = None
         self._plug_task: asyncio.Task | None = None
         self._listeners: list[Callable[[], None]] = []
 
@@ -161,20 +162,27 @@ class StreamCoordinator:
         allowed = set(self.settings.zone_entities)
         active = set(self.active_zones())
         targets = [z for z in dict.fromkeys(entity_ids) if z in allowed and z not in active]
+        if not targets:
+            return
+
+        # Power on all off zones first so they share a single settle delay.
+        was_off: set[str] = set()
         for zone in targets:
             snap = self.adapter.get_state(zone)
-            was_off = snap is None or snap.state in _OFF_STATES
-            if was_off:
+            if snap is None or snap.state in _OFF_STATES:
+                was_off.add(zone)
                 await self.adapter.call_service("media_player", "turn_on", {"entity_id": zone})
-                if self.settings.power_on_delay_s > 0:
-                    await asyncio.sleep(self.settings.power_on_delay_s)
+        if was_off and self.settings.power_on_delay_s > 0:
+            await asyncio.sleep(self.settings.power_on_delay_s)
+
+        for zone in targets:
             await self.adapter.call_service(
                 "media_player",
                 "select_source",
                 {"entity_id": zone, "source": self.settings.source_name},
             )
             live_vol = self._current_zone_volume(zone)
-            if was_off or live_vol is None:
+            if zone in was_off or live_vol is None:
                 remembered = self.mixer.get(zone)
                 base_vol = (
                     remembered
@@ -190,8 +198,7 @@ class StreamCoordinator:
                 self.mixer.set_level(zone, vol)
             else:
                 self.mixer.set_level(zone, live_vol)
-        if targets:
-            self.notify()
+        self.notify()
 
     async def unjoin_zones(self, entity_ids: list[str] | tuple[str, ...]) -> None:
         """Power off requested zones that are currently on this stream's source."""
@@ -392,9 +399,23 @@ class StreamCoordinator:
             await self._cancel_plug_task()
             return
 
-        # Re-arm on every message so only sustained readings trigger actions.
-        if self._plug_task is not None and not self._plug_task.done():
-            self._plug_task.cancel()
+        if candidate == self._plug_applied:
+            # Already acted on this state: cancel any opposing timer and ignore
+            # periodic reports so manual overrides are respected.
+            self._plug_state = candidate
+            await self._cancel_plug_task()
+            return
+
+        if (
+            candidate == self._plug_state
+            and self._plug_task is not None
+            and not self._plug_task.done()
+        ):
+            # Same transition already counting down; let it finish instead of
+            # resetting on every periodic power report.
+            return
+
+        await self._cancel_plug_task()
         self._plug_state = candidate
         self._plug_task = asyncio.create_task(self._plug_debounced(candidate, delay, action))
 
@@ -409,6 +430,8 @@ class StreamCoordinator:
         except asyncio.CancelledError:
             return
         if self._plug_state == candidate:
+            self._plug_applied = candidate
+            self._plug_task = None
             await action()
 
     async def _cancel_plug_task(self) -> None:

@@ -39,7 +39,9 @@
     "error": {
       "empty_name": "Enter a stream name.",
       "no_zones": "Select at least one zone media player.",
-      "invalid_wake_zones": "Auto-wake zones must be a subset of the selected amp zones."
+      "backing_in_zones": "The backing media player cannot also be one of the amp zones.",
+      "invalid_wake_zones": "Auto-wake zones must be a subset of the selected amp zones.",
+      "invalid_power_thresholds": "Power OFF threshold must be lower than Power ON threshold."
     },
     "abort": {
       "already_configured": "A stream with this name is already configured."
@@ -75,7 +77,9 @@
     },
     "error": {
       "no_zones": "Select at least one zone media player.",
-      "invalid_wake_zones": "Auto-wake zones must be a subset of the selected amp zones."
+      "backing_in_zones": "The backing media player cannot also be one of the amp zones.",
+      "invalid_wake_zones": "Auto-wake zones must be a subset of the selected amp zones.",
+      "invalid_power_thresholds": "Power OFF threshold must be lower than Power ON threshold."
     }
   }
 }
