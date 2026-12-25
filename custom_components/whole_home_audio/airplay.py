@@ -8,6 +8,7 @@ firmware 7.8+ / AirPlay 2).
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 import plistlib
 
@@ -57,6 +58,14 @@ def parse_airplay_host(
     if not (1 <= port <= 65535):
         raise ValueError("port out of range")
     return host, port
+
+
+def preferred_address(addresses: list[str]) -> str:
+    """Return the first address that is not link-local, or else the first one."""
+    for address in addresses:
+        if not ipaddress.ip_address(address).is_link_local:
+            return address
+    return addresses[0]
 
 
 async def _fetch_info_plist(host: str, port: int) -> dict | None:

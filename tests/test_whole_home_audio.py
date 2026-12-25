@@ -19,6 +19,7 @@ if "whole_home_audio" not in sys.modules:
 
 from whole_home_audio.airplay import (  # noqa: E402
     parse_airplay_host,
+    preferred_address,
     probe_airplay_active,
 )
 from whole_home_audio.const import (  # noqa: E402
@@ -1111,3 +1112,131 @@ def test_device_info_uses_via_device_id_and_manifest_keys_sorted():
     keys = list(manifest.keys())
     assert keys[:2] == ["domain", "name"]
     assert keys[2:] == sorted(keys[2:])
+
+
+class FlakyAdapter(FakeHaAdapter):
+    """Fails service calls, or ignores them for unavailable zones like HA does."""
+
+    failing = False
+
+    async def call_service(self, domain: str, service: str, data: dict[str, Any]) -> None:
+        if self.failing:
+            raise RuntimeError("amplifier did not answer")
+        cur = self.states.get(data["entity_id"])
+        if cur is not None and cur.state == "unavailable":
+            return
+        await super().call_service(domain, service, data)
+
+
+async def _until(condition) -> None:
+    for _ in range(200):
+        if condition():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("condition not reached")
+
+
+@pytest.mark.parametrize("unavailable", [False, True])
+async def test_airplay_wake_is_retried_after_amp_failure(unavailable):
+    ha = FlakyAdapter()
+    for zone in ZONES:
+        ha.set_state(zone, "off")
+    active = False
+
+    async def _probe(host: str, port: int) -> bool:
+        return active
+
+    coord = StreamCoordinator(
+        _settings(airplay_host="192.0.2.50", airplay_poll_s=0.01), ha, airplay_probe=_probe
+    )
+    coord.start_airplay_monitor()
+    await _until(lambda: coord.airplay_active is False)
+    if unavailable:
+        ha.set_state("media_player.kitchen", "unavailable")
+    else:
+        ha.failing = True
+    active = True
+    await _until(lambda: coord.airplay_active is True)
+    await asyncio.sleep(0.05)
+    assert not coord.is_zone_joined("media_player.kitchen")
+
+    ha.failing = False
+    ha.set_state("media_player.kitchen", "off")
+    await _until(lambda: len(coord.active_zones()) == 2)
+
+    # Once woken, a room turned off by hand stays off while the stream goes on
+    await ha.call_service("media_player", "turn_off", {"entity_id": "media_player.kitchen"})
+    await asyncio.sleep(0.05)
+    assert coord.active_zones() == ["media_player.back_porch"]
+    await coord.shutdown()
+
+
+async def test_turning_off_cancels_the_wake_retry():
+    ha = FlakyAdapter()
+    ha.set_state("media_player.kitchen", "unavailable")
+    ha.set_state("media_player.back_porch", "off")
+    coord = StreamCoordinator(_settings(), ha)
+    await coord.handle_airplay_active(False)
+    await coord.handle_airplay_active(True)
+    await coord.turn_off()
+    ha.set_state("media_player.kitchen", "off")
+    await coord.handle_airplay_active(True)
+    assert coord.active_zones() == []
+
+
+async def test_idle_sleep_is_retried_after_amp_failure(monkeypatch):
+    monkeypatch.setattr("whole_home_audio.coordinator._SLEEP_RETRY_S", 0.01)
+    ha = FlakyAdapter()
+    ha.set_state("media_player.kitchen", "on", source="AirPlay", volume_level=0.3)
+    coord = StreamCoordinator(_settings(idle_timeout_s=0.01), ha)
+    ha.failing = True
+    await coord.handle_backing_state("playing", "idle")
+    await asyncio.sleep(0.05)
+    assert coord.is_zone_joined("media_player.kitchen")
+    ha.failing = False
+    await _until(lambda: not coord.is_zone_joined("media_player.kitchen"))
+    await coord.shutdown()
+
+
+async def test_rooms_stay_on_until_airplay_and_backing_player_both_stop():
+    ha = FakeHaAdapter()
+    ha.set_state("media_player.airplay_source", "idle")
+    coord = StreamCoordinator(_settings(), ha)
+    await coord.handle_airplay_active(False)
+    await coord.handle_airplay_active(True)
+    await coord.handle_backing_state("playing", "idle")
+    assert len(coord.active_zones()) == 2
+    ha.set_state("media_player.airplay_source", "playing")
+    await coord.handle_airplay_active(False)
+    assert len(coord.active_zones()) == 2
+    ha.set_state("media_player.airplay_source", "idle")
+    await coord.handle_backing_state("playing", "idle")
+    assert coord.active_zones() == []
+
+
+@pytest.mark.parametrize(("remembered", "expected"), [(None, 0.35), (0.5, 0.5)])
+async def test_wake_volume_when_amp_reports_its_own_level_on_power_on(remembered, expected):
+    hub: AudioHub | None = None
+
+    class ReportingAdapter(FakeHaAdapter):
+        async def call_service(self, domain, service, data) -> None:
+            await super().call_service(domain, service, data)
+            if service == "turn_on":
+                self.set_state(data["entity_id"], "on", source="Vinyl", volume_level=0.79)
+            hub.on_zone_change(data["entity_id"])
+
+    ha = ReportingAdapter()
+    ha.set_state("media_player.kitchen", "off")
+    hub = AudioHub(HubSettings(hub_name="Hub", zone_entities=ZONES, streams=(_settings(),)), ha)
+    if remembered:
+        hub.restore_zone_volumes({"media_player.kitchen": remembered})
+    await hub.get_stream("AirPlay").join_zones(["media_player.kitchen"])
+    assert ha.get_state("media_player.kitchen").attributes["volume_level"] == expected
+    assert hub.zone_volumes()["media_player.kitchen"] == expected
+
+
+def test_preferred_address_skips_link_local():
+    # A 2nd gen AirPort Express announces both, link-local first
+    assert preferred_address(["169.254.2.181", "192.0.2.50"]) == "192.0.2.50"
+    assert preferred_address(["169.254.2.181"]) == "169.254.2.181"
+    assert preferred_address(["fe80::1%2", "2001:db8::1"]) == "2001:db8::1"

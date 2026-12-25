@@ -12,7 +12,7 @@ from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er, selector
 
-from .airplay import DEFAULT_AIRPLAY_PORT, parse_airplay_host
+from .airplay import DEFAULT_AIRPLAY_PORT, parse_airplay_host, preferred_address
 from .const import (
     CONF_AIRPLAY_HOST,
     CONF_AMP_INTEGRATION,
@@ -118,7 +118,7 @@ async def _async_discover_airplay_options(
         addrs = info.parsed_addresses(IPVersion.V4Only) or info.parsed_addresses()
         if not addrs:
             return None
-        ip = addrs[0]
+        ip = preferred_address(addrs)
         port = info.port or DEFAULT_AIRPLAY_PORT
         host_val = f"{ip}:{port}" if port != DEFAULT_AIRPLAY_PORT else ip
         friendly = service_name.removesuffix(f".{_AIRPLAY_SERVICE_TYPE}")

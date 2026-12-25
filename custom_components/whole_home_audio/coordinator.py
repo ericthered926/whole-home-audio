@@ -17,6 +17,8 @@ from .mixer import ProportionalMixer
 
 _LOGGER = logging.getLogger(__name__)
 
+# Wait before trying again to turn off rooms the amp did not turn off
+_SLEEP_RETRY_S = 30.0
 _OFF_STATES = frozenset({"off", "unavailable", "unknown", ""})
 _INACTIVE_BACKING_STATES = frozenset({"paused", "idle", "off", "standby", "unavailable", "unknown", ""})
 
@@ -79,6 +81,8 @@ class StreamCoordinator:
         )
         self._airplay_active: bool | None = None
         self._airplay_failures = 0
+        # Rooms the amp did not wake yet, tried again while AirPlay is active
+        self._wake_pending: list[str] = []
         self._airplay_task: asyncio.Task | None = None
         self._listeners: list[Callable[[], None]] = []
 
@@ -201,6 +205,9 @@ class StreamCoordinator:
         if not targets:
             return
 
+        # Powering on makes the amp report its own level, which replaces these.
+        remembered_levels = {zone: self.mixer.get(zone) for zone in targets}
+
         # Power on all off zones first so they share a single settle delay.
         was_off: set[str] = set()
         for zone in targets:
@@ -232,7 +239,7 @@ class StreamCoordinator:
 
             live_vol = self._current_zone_volume(zone)
             if zone in was_off or live_vol is None:
-                remembered = self.mixer.get(zone)
+                remembered = remembered_levels[zone]
                 base_vol = (
                     remembered
                     if remembered is not None and remembered > 0.0
@@ -272,6 +279,7 @@ class StreamCoordinator:
     async def turn_off(self) -> None:
         """Power down all zones currently on this stream's source."""
         async with self._lock:
+            self._wake_pending = []
             await self._cancel_idle_task()
             await self._unjoin_zones_locked(self.active_zones())
 
@@ -394,7 +402,9 @@ class StreamCoordinator:
                 return
 
             if was_playing and new_state in _INACTIVE_BACKING_STATES:
-                await self._start_idle_sleep_locked()
+                # The backing player can miss a stream that AirPlay still reports.
+                if not self._airplay_active:
+                    await self._start_idle_sleep_locked()
                 self.notify()
                 return
 
@@ -415,9 +425,20 @@ class StreamCoordinator:
     async def _idle_sleep(self, timeout: float) -> None:
         try:
             await asyncio.sleep(timeout)
-            async with self._lock:
-                self._idle_task = None
-                await self._unjoin_zones_locked(self.active_zones())
+            while True:
+                async with self._lock:
+                    try:
+                        await self._unjoin_zones_locked(self.active_zones())
+                    except Exception as err:  # noqa: BLE001
+                        _LOGGER.warning(
+                            "Could not turn off the %s rooms, trying again: %s",
+                            self.settings.source_name,
+                            err,
+                        )
+                    else:
+                        self._idle_task = None
+                        return
+                await asyncio.sleep(_SLEEP_RETRY_S)
         except asyncio.CancelledError:
             return
 
@@ -523,13 +544,37 @@ class StreamCoordinator:
                 return
             if active and not prev:
                 await self._cancel_idle_task()
-                if self.settings.wake_zones:
-                    await self._join_zones_locked(self.settings.wake_zones)
+                self._wake_pending = list(self.settings.wake_zones)
+                await self._wake_pending_locked()
                 self.notify()
                 return
+            if active and self._wake_pending:
+                await self._wake_pending_locked()
+                return
             if prev and not active:
-                await self._start_idle_sleep_locked()
+                self._wake_pending = []
+                backing = self.adapter.get_state(self.settings.backing_player)
+                if backing is None or backing.state != "playing":
+                    await self._start_idle_sleep_locked()
                 self.notify()
+
+    async def _wake_pending_locked(self) -> None:
+        """Wake the pending rooms, keeping those the amp can't wake right now."""
+        ready: list[str] = []
+        for zone in self._wake_pending:
+            snap = self.adapter.get_state(zone)
+            if snap is None or snap.state != "unavailable":
+                ready.append(zone)
+        try:
+            await self._join_zones_locked(ready)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning(
+                "Could not wake the %s rooms, trying again: %s",
+                self.settings.source_name,
+                err,
+            )
+            return
+        self._wake_pending = [z for z in self._wake_pending if z not in ready]
 
     async def _airplay_poll_loop(self, host: str, port: int) -> None:
         max_consecutive_failures = 5
@@ -545,7 +590,11 @@ class StreamCoordinator:
                         await self.handle_airplay_active(False)
                 else:
                     self._airplay_failures = 0
-                    await self.handle_airplay_active(result)
+                    try:
+                        await self.handle_airplay_active(result)
+                    except Exception:  # noqa: BLE001
+                        # Keep polling, the next stream has to wake rooms again
+                        _LOGGER.exception("Error handling the AirPlay state")
                 await asyncio.sleep(max(0.01, self.settings.airplay_poll_s))
         except asyncio.CancelledError:
             return
@@ -744,6 +793,7 @@ class AudioHub:
         """Cancel idle timers across all sources and power off every zone once."""
         async with self._lock:
             for coord in self.streams.values():
+                coord._wake_pending = []
                 await coord._cancel_idle_task()
             for zone in self.settings.zone_entities:
                 await self.adapter.call_service("media_player", "turn_off", {"entity_id": zone})
