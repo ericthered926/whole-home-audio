@@ -1,7 +1,7 @@
 """Core stream-grouping coordinator (no direct Home Assistant imports).
 
 Injects a minimal ``HaAdapter`` so all grouping, relative-delta volume,
-auto-wake/sleep, and smart-plug debounce logic runs cleanly in unit tests
+and auto-wake/sleep logic runs cleanly in unit tests
 without requiring Home Assistant Core.
 """
 from __future__ import annotations
@@ -36,7 +36,6 @@ class HaAdapter(Protocol):
 
 @dataclass(frozen=True)
 class StreamSettings:
-    stream_name: str
     source_name: str
     zone_entities: tuple[str, ...]
     backing_player: str = ""
@@ -46,13 +45,6 @@ class StreamSettings:
     idle_timeout_s: float = 900.0
     startup_volume: float = 0.35
     max_volume: float = 1.0
-    volume_mode: str = "relative"  # "relative" | "sync" | "independent"
-    create_join_switches: bool = False
-    power_sensor: str = ""
-    power_on_watts: float = 5.0
-    power_off_watts: float = 1.0
-    power_on_debounce_s: float = 10.0
-    power_off_debounce_s: float = 60.0
     power_on_delay_s: float = 0.25
 
 
@@ -73,9 +65,6 @@ class StreamCoordinator:
         self._lock = lock if lock is not None else asyncio.Lock()
         self._last_backing_volume: float | None = None
         self._idle_task: asyncio.Task | None = None
-        self._plug_state = "unknown"
-        self._plug_applied: str | None = None
-        self._plug_task: asyncio.Task | None = None
         self._airplay_probe = (
             airplay_probe if airplay_probe is not None else probe_airplay_active
         )
@@ -102,7 +91,7 @@ class StreamCoordinator:
             cb()
 
     async def shutdown(self) -> None:
-        for task in (self._idle_task, self._plug_task, self._airplay_task):
+        for task in (self._idle_task, self._airplay_task):
             if task is not None and not task.done():
                 task.cancel()
                 try:
@@ -110,7 +99,6 @@ class StreamCoordinator:
                 except asyncio.CancelledError:
                     pass
         self._idle_task = None
-        self._plug_task = None
         self._airplay_task = None
 
     @property
@@ -283,14 +271,6 @@ class StreamCoordinator:
             await self._cancel_idle_task()
             await self._unjoin_zones_locked(self.active_zones())
 
-    async def all_zones_off(self) -> None:
-        """Power down every configured amp zone regardless of source."""
-        async with self._lock:
-            await self._cancel_idle_task()
-            for zone in self.settings.zone_entities:
-                await self.adapter.call_service("media_player", "turn_off", {"entity_id": zone})
-            self.notify()
-
     async def set_mute(self, muted: bool) -> None:
         async with self._lock:
             for zone in self.active_zones():
@@ -304,18 +284,11 @@ class StreamCoordinator:
     # -- coordinated volume -------------------------------------------------
 
     async def set_volume(self, level: float, *, from_backing: bool = False) -> None:
-        """Apply a volume change according to ``volume_mode``.
-
-        - ``relative``: shift active zones by the same delta (preserves balance).
-        - ``sync``: set every active zone to the target volume (clamped to ``max_volume``).
-        - ``independent``: ignore coordinated volume changes completely.
-        """
+        """Shift all active zones by the same amount, keeping their balance."""
         async with self._lock:
             await self._set_volume_locked(level, from_backing=from_backing)
 
     async def _set_volume_locked(self, level: float, *, from_backing: bool = False) -> None:
-        if self.settings.volume_mode == "independent":
-            return
         raw = max(0.0, min(1.0, float(level)))
         capped = round(min(raw, self.settings.max_volume), 3)
         active = self.active_zones()
@@ -339,33 +312,16 @@ class StreamCoordinator:
             delta = raw - prev
             if abs(delta) < 1e-4:
                 return
-            if self.settings.volume_mode == "sync":
-                await self._set_all_active_locked(active, capped)
-                return
             await self._apply_delta_locked(active, delta)
             return
 
         # Explicit drag on the HA stream slider: never overwrite backing baseline.
-        if self.settings.volume_mode == "sync":
-            await self._set_all_active_locked(active, capped)
-            return
-
         known = [v for z in active if (v := self.mixer.get(z)) is not None]
         current_mean = (sum(known) / len(known)) if known else capped
         delta = capped - current_mean
         if abs(delta) < 1e-4:
             return
         await self._apply_delta_locked(active, delta)
-
-    async def _set_all_active_locked(self, active: list[str], target: float) -> None:
-        for zone in active:
-            self.mixer.set_level(zone, target)
-            await self.adapter.call_service(
-                "media_player",
-                "volume_set",
-                {"entity_id": zone, "volume_level": self.mixer.get(zone)},
-            )
-        self.notify()
 
     async def _apply_delta_locked(self, active: list[str], delta: float) -> None:
         updated = self.mixer.apply_delta(delta, only=set(active))
@@ -411,7 +367,7 @@ class StreamCoordinator:
             if is_playing and isinstance(new_volume, (int, float)):
                 await self._set_volume_locked(float(new_volume), from_backing=True)
             # Always notify so backing player metadata (title/artist/art) refreshes
-            # even when volume is unchanged or volume_mode is "independent".
+            # even when volume is unchanged.
             self.notify()
 
     async def _start_idle_sleep_locked(self) -> None:
@@ -450,68 +406,6 @@ class StreamCoordinator:
             except asyncio.CancelledError:
                 pass
         self._idle_task = None
-
-    # -- optional power sensor hook (e.g. turntable smart plug) -------------
-
-    async def handle_power_reading(self, raw_state: str) -> None:
-        try:
-            watts = float(raw_state)
-        except (TypeError, ValueError):
-            _LOGGER.debug("ignoring non-numeric power sensor value %r", raw_state)
-            return
-
-        if watts >= self.settings.power_on_watts:
-            candidate, delay, action = "on", self.settings.power_on_debounce_s, self.turn_on
-        elif watts <= self.settings.power_off_watts:
-            candidate, delay, action = "off", self.settings.power_off_debounce_s, self.turn_off
-        else:
-            self._plug_state = "unknown"
-            await self._cancel_plug_task()
-            return
-
-        if candidate == self._plug_applied:
-            # Already acted on this state: cancel any opposing timer and ignore
-            # periodic reports so manual overrides are respected.
-            self._plug_state = candidate
-            await self._cancel_plug_task()
-            return
-
-        if (
-            candidate == self._plug_state
-            and self._plug_task is not None
-            and not self._plug_task.done()
-        ):
-            # Same transition already counting down; let it finish instead of
-            # resetting on every periodic power report.
-            return
-
-        await self._cancel_plug_task()
-        self._plug_state = candidate
-        self._plug_task = asyncio.create_task(self._plug_debounced(candidate, delay, action))
-
-    async def _plug_debounced(
-        self,
-        candidate: str,
-        delay: float,
-        action: Callable[[], Any],
-    ) -> None:
-        try:
-            await asyncio.sleep(delay)
-        except asyncio.CancelledError:
-            return
-        if self._plug_state == candidate:
-            self._plug_applied = candidate
-            self._plug_task = None
-            await action()
-
-    async def _cancel_plug_task(self) -> None:
-        if self._plug_task is not None and not self._plug_task.done():
-            self._plug_task.cancel()
-            try:
-                await self._plug_task
-            except asyncio.CancelledError:
-                pass
-        self._plug_task = None
 
     # -- optional AirPlay 2 /info active-session monitor --------------------
 

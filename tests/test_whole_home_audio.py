@@ -25,7 +25,6 @@ from whole_home_audio.airplay import (  # noqa: E402
 from whole_home_audio.const import (  # noqa: E402
     all_zones_off_unique_id,
     hub_device_identifier,
-    join_switch_unique_id,
     preset_switch_unique_id,
     source_device_identifier,
     stream_unique_id,
@@ -85,7 +84,6 @@ ZONES = (
 
 def _settings(**overrides: Any) -> StreamSettings:
     defaults: dict[str, Any] = dict(
-        stream_name="AirPlay",
         source_name="AirPlay",
         zone_entities=ZONES,
         backing_player="media_player.airplay_source",
@@ -207,43 +205,7 @@ async def test_idle_timer_cancelled_by_resume():
     await coord.shutdown()
 
 
-async def test_power_sensor_debounce_wakes_and_sleeps():
-    ha = FakeHaAdapter()
-    ha.set_state("media_player.kitchen", "off")
-    coord = StreamCoordinator(
-        _settings(
-            source_name="Vinyl",
-            backing_player="",
-            wake_zones=("media_player.kitchen",),
-            power_sensor="sensor.turntable_power",
-            power_on_watts=5.0,
-            power_off_watts=1.0,
-            power_on_debounce_s=0.03,
-            power_off_debounce_s=0.03,
-        ),
-        ha,
-    )
-
-    # Fluctuating reading resets timer -> stays off before delay completes
-    await coord.handle_power_reading("8.0")
-    await asyncio.sleep(0.01)
-    await coord.handle_power_reading("2.0")  # between thresholds cancels
-    await asyncio.sleep(0.05)
-    assert ha.get_state("media_player.kitchen").state == "off"
-
-    # Sustained ON
-    await coord.handle_power_reading("9.0")
-    await asyncio.sleep(0.06)
-    assert ha.get_state("media_player.kitchen").attributes["source"] == "Vinyl"
-
-    # Sustained OFF
-    await coord.handle_power_reading("0.4")
-    await asyncio.sleep(0.06)
-    assert ha.get_state("media_player.kitchen").state == "off"
-    await coord.shutdown()
-
-
-async def test_all_zones_off_and_mute():
+async def test_mute_only_affects_rooms_on_the_source():
     ha = FakeHaAdapter()
     ha.set_state("media_player.kitchen", "on", source="AirPlay", volume_level=0.3)
     ha.set_state("media_player.back_porch", "on", source="Vinyl", volume_level=0.5)
@@ -254,9 +216,6 @@ async def test_all_zones_off_and_mute():
     assert ha.get_state("media_player.kitchen").attributes["is_volume_muted"] is True
     assert ha.get_state("media_player.back_porch").attributes.get("is_volume_muted") is None
 
-    await coord.all_zones_off()
-    for zone in ZONES:
-        assert ha.get_state(zone).state == "off"
     await coord.shutdown()
 
 
@@ -308,34 +267,6 @@ async def test_join_restores_remembered_zone_volume():
     await coord.shutdown()
 
 
-async def test_volume_mode_sync_flattens_active_zones():
-    ha = FakeHaAdapter()
-    ha.set_state("media_player.kitchen", "on", source="AirPlay", volume_level=0.50)
-    ha.set_state("media_player.back_porch", "on", source="AirPlay", volume_level=0.20)
-    ha.set_state("media_player.master_bedroom", "on", source="Vinyl", volume_level=0.70)
-    coord = StreamCoordinator(_settings(volume_mode="sync"), ha)
-
-    await coord.set_volume(0.45, from_backing=False)
-    assert ha.get_state("media_player.kitchen").attributes["volume_level"] == 0.45
-    assert ha.get_state("media_player.back_porch").attributes["volume_level"] == 0.45
-    assert ha.get_state("media_player.master_bedroom").attributes["volume_level"] == 0.70
-    await coord.shutdown()
-
-
-async def test_volume_mode_independent_leaves_zones_alone():
-    ha = FakeHaAdapter()
-    ha.set_state("media_player.kitchen", "on", source="AirPlay", volume_level=0.50)
-    ha.set_state("media_player.back_porch", "on", source="AirPlay", volume_level=0.20)
-    coord = StreamCoordinator(_settings(volume_mode="independent"), ha)
-
-    await coord.set_volume(0.80, from_backing=False)
-    await coord.handle_backing_state("playing", "playing", new_volume=0.90)
-    assert ha.calls == []
-    assert ha.get_state("media_player.kitchen").attributes["volume_level"] == 0.50
-    assert ha.get_state("media_player.back_porch").attributes["volume_level"] == 0.20
-    await coord.shutdown()
-
-
 async def test_max_volume_caps_wake_and_master_volume():
     ha = FakeHaAdapter()
     ha.set_state("media_player.kitchen", "on", source="AirPlay", volume_level=0.80)
@@ -353,15 +284,7 @@ async def test_max_volume_caps_wake_and_master_volume():
     await coord.set_volume(0.95, from_backing=False)
     assert ha.get_state("media_player.kitchen").attributes["volume_level"] == 0.65
 
-    # Sync mode respects max_volume too.
-    coord_sync = StreamCoordinator(
-        _settings(volume_mode="sync", max_volume=0.50),
-        ha,
-    )
-    await coord_sync.set_volume(0.90, from_backing=False)
-    assert ha.get_state("media_player.kitchen").attributes["volume_level"] == 0.50
     await coord.shutdown()
-    await coord_sync.shutdown()
 
 
 def test_mixer_respects_custom_max_volume():
@@ -373,7 +296,7 @@ def test_mixer_respects_custom_max_volume():
 async def test_backing_metadata_update_notifies_even_without_volume_change():
     ha = FakeHaAdapter()
     ha.set_state("media_player.kitchen", "on", source="AirPlay", volume_level=0.40)
-    coord = StreamCoordinator(_settings(volume_mode="independent"), ha)
+    coord = StreamCoordinator(_settings(), ha)
     notifications = 0
 
     def _on_notify() -> None:
@@ -444,60 +367,6 @@ async def test_concurrent_backing_events_serialized_during_power_on_delay():
     await coord.shutdown()
 
 
-async def test_power_sensor_periodic_polling_fires_once_and_respects_manual_override():
-    """Regression: periodic plug polls faster than debounce must still fire,
-    and must not fight manual turn_off while the turntable stays above threshold."""
-    ha = FakeHaAdapter()
-    ha.set_state("media_player.kitchen", "off")
-    coord = StreamCoordinator(
-        _settings(
-            source_name="Vinyl",
-            backing_player="",
-            wake_zones=("media_player.kitchen",),
-            power_sensor="sensor.turntable_power",
-            power_on_watts=5.0,
-            power_off_watts=1.0,
-            power_on_debounce_s=0.05,
-            power_off_debounce_s=0.05,
-        ),
-        ha,
-    )
-
-    # Periodic ON reports every 20ms (< 50ms debounce) must still complete.
-    for _ in range(4):
-        await coord.handle_power_reading("8.5")
-        await asyncio.sleep(0.02)
-    assert ha.get_state("media_player.kitchen").state == "on"
-    assert ha.get_state("media_player.kitchen").attributes["source"] == "Vinyl"
-
-    # Non-numeric reading ("unavailable") is ignored without breaking state.
-    await coord.handle_power_reading("unavailable")
-
-    # User manually turns Kitchen OFF while plug keeps reporting 8.5W -> must stay OFF.
-    await coord.turn_off()
-    assert ha.get_state("media_player.kitchen").state == "off"
-    ha.calls.clear()
-    await coord.handle_power_reading("8.5")
-    await asyncio.sleep(0.07)
-    assert ha.calls == []
-    assert ha.get_state("media_player.kitchen").state == "off"
-
-    # Re-join manually, then periodic OFF reports every 20ms (< 50ms debounce) -> turns OFF once.
-    await coord.join_zones(["media_player.kitchen"])
-    assert ha.get_state("media_player.kitchen").state == "on"
-    for _ in range(4):
-        await coord.handle_power_reading("0.3")
-        await asyncio.sleep(0.02)
-    assert ha.get_state("media_player.kitchen").state == "off"
-
-    # Additional OFF reports do not re-fire turn_off.
-    ha.calls.clear()
-    await coord.handle_power_reading("0.2")
-    await asyncio.sleep(0.07)
-    assert ha.calls == []
-    await coord.shutdown()
-
-
 async def test_join_batches_turn_on_with_single_settle_delay():
     import time
 
@@ -559,32 +428,11 @@ async def test_master_volume_and_is_muted_queries():
     await coord.shutdown()
 
 
-async def test_backing_sync_mode_baseline_cap_and_no_spam():
-    ha = FakeHaAdapter()
-    ha.set_state("media_player.kitchen", "on", source="AirPlay", volume_level=0.20)
-    ha.set_state("media_player.back_porch", "on", source="AirPlay", volume_level=0.40)
-    coord = StreamCoordinator(_settings(volume_mode="sync", max_volume=0.60), ha)
-
-    # First reading sets baseline without jumping.
-    await coord.handle_backing_state("playing", "playing", new_volume=0.50)
-    assert ha.calls == []
-
-    # Unchanged volume does not spam volume_set.
-    await coord.handle_backing_state("playing", "playing", new_volume=0.50)
-    assert ha.calls == []
-
-    # Higher reading flattens both active zones to capped max_volume (0.60).
-    await coord.handle_backing_state("playing", "playing", new_volume=0.80)
-    assert ha.get_state("media_player.kitchen").attributes["volume_level"] == 0.60
-    assert ha.get_state("media_player.back_porch").attributes["volume_level"] == 0.60
-    await coord.shutdown()
-
-
 async def test_shutdown_cancels_active_timers_and_listener_unsubscribe():
     ha = FakeHaAdapter()
     ha.set_state("media_player.kitchen", "on", source="AirPlay", volume_level=0.35)
     coord = StreamCoordinator(
-        _settings(idle_timeout_s=0.05, power_off_debounce_s=0.05),
+        _settings(idle_timeout_s=0.05),
         ha,
     )
 
@@ -602,9 +450,8 @@ async def test_shutdown_cancels_active_timers_and_listener_unsubscribe():
     coord.notify()
     assert events == 1
 
-    # Arm both idle and plug timers, then shut down before they fire.
+    # Arm the idle timer, then shut down before it fires.
     await coord.handle_backing_state("playing", "paused")
-    await coord.handle_power_reading("0.2")
     await coord.shutdown()
     await asyncio.sleep(0.08)
     assert ha.get_state("media_player.kitchen").state == "on"
@@ -620,9 +467,8 @@ async def test_audio_hub_multi_source_switching_and_shared_volume_memory():
             hub_name="Monoprice",
             zone_entities=ZONES,
             streams=(
-                _settings(stream_name="AirPlay", source_name="Source 1"),
+                _settings(source_name="Source 1"),
                 _settings(
-                    stream_name="Vinyl",
                     source_name="Source 2",
                     backing_player="",
                     wake_zones=("media_player.kitchen",),
@@ -687,13 +533,11 @@ async def test_audio_hub_all_zones_off_and_shared_lock():
             zone_entities=ZONES,
             streams=(
                 _settings(
-                    stream_name="AirPlay",
                     source_name="Source 1",
                     idle_timeout_s=0.05,
                     power_on_delay_s=0.02,
                 ),
                 _settings(
-                    stream_name="Vinyl",
                     source_name="Source 2",
                     backing_player="",
                     idle_timeout_s=0.05,
@@ -729,9 +573,6 @@ def test_registry_identifier_helpers_are_distinct():
         eid, "Source_1"
     )
     assert stream_unique_id(eid, "Source 1") != stream_unique_id(eid, "Source_1")
-    assert join_switch_unique_id(
-        eid, "Source 1", "media_player.kitchen"
-    ) != join_switch_unique_id(eid, "Source 2", "media_player.kitchen")
     assert all_zones_off_unique_id(eid) != stream_unique_id(eid, "all_zones_off")
     assert preset_switch_unique_id(eid, "p1") != preset_switch_unique_id(eid, "p2")
     assert preset_switch_unique_id(eid, "p1") != all_zones_off_unique_id(eid)
@@ -892,8 +733,8 @@ async def test_audio_hub_volume_persistence_roundtrip():
             hub_name="Monoprice",
             zone_entities=ZONES,
             streams=(
-                _settings(stream_name="AirPlay", source_name="AirPlay"),
-                _settings(stream_name="Vinyl", source_name="Vinyl", backing_player=""),
+                _settings(source_name="AirPlay"),
+                _settings(source_name="Vinyl", backing_player=""),
             ),
         ),
         ha1,
@@ -923,9 +764,8 @@ async def test_audio_hub_volume_persistence_roundtrip():
             hub_name="Monoprice",
             zone_entities=ZONES,
             streams=(
-                _settings(stream_name="AirPlay", source_name="AirPlay", max_volume=0.55),
+                _settings(source_name="AirPlay", max_volume=0.55),
                 _settings(
-                    stream_name="Vinyl",
                     source_name="Vinyl",
                     backing_player="",
                     max_volume=0.55,
@@ -969,13 +809,11 @@ async def test_audio_hub_preset_switches_state_groups_exclusive_and_deactivate()
             zone_entities=ZONES,
             streams=(
                 _settings(
-                    stream_name="AirPlay",
                     source_name="AirPlay",
                     idle_timeout_s=0.05,
                     max_volume=0.65,
                 ),
                 _settings(
-                    stream_name="Vinyl",
                     source_name="Vinyl",
                     backing_player="",
                     max_volume=0.65,

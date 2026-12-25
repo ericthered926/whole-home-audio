@@ -79,12 +79,10 @@ async def async_get_config_entry_diagnostics(
     }
     data["sources"] = {
         coord.settings.source_name: {
-            "display_name": coord.settings.stream_name,
             "source_name": coord.settings.source_name,
             "active_zones": coord.active_zones(),
             "master_volume": coord.master_volume(),
             "is_muted": coord.is_muted(),
-            "volume_mode": coord.settings.volume_mode,
             "startup_volume": coord.settings.startup_volume,
             "max_volume": coord.settings.max_volume,
             "idle_timeout_s": coord.settings.idle_timeout_s,
@@ -97,9 +95,7 @@ async def async_get_config_entry_diagnostics(
             "airplay_host": coord.settings.airplay_host or None,
             "airplay_active": coord.airplay_active,
             "airplay_failures": coord._airplay_failures,
-            "power_sensor": coord.settings.power_sensor or None,
-            "plug_state": coord._plug_state,
-            "plug_applied": coord._plug_applied,
+            "wake_pending": coord._wake_pending,
             "mixer_levels": coord.mixer.levels,
         }
         for coord in hub.all_streams()

@@ -2,259 +2,134 @@
   "config": {
     "step": {
       "user": {
-        "title": "Select Multi-Zone Amplifier",
-        "description": "Pick your matrix-amp integration to automatically discover its zones and sources, or leave it blank to pick zone media players manually.",
+        "title": "Select the amplifier",
+        "description": "Pick the integration that controls your multi-zone amplifier.",
         "data": {
-          "amp_integration": "Amp integration (auto-fills zones and sources)",
-          "hub_name": "System name (optional — defaults to amp name)"
-        }
-      },
-      "zones": {
-        "title": "Select Amp Zones",
-        "description": "Select the room/zone media players belonging to your multi-zone amplifier.",
-        "data": {
-          "zone_entities": "Amp zone media players"
+          "amp_integration": "Amplifier integration",
+          "hub_name": "Name (optional)"
         }
       },
       "setup": {
-        "title": "Zones, Sources & Shared Settings",
-        "description": "Confirm which rooms and amp inputs to include, plus shared volume and auto-sleep defaults. Per-room switches are opt-in by default—add only the room/group + source switches you want on the next screen.",
+        "title": "Rooms and sources",
+        "description": "Deselect the rooms and sources you don't use. AirPlay detection, automatic rooms, room groups and preset switches are in the options afterwards.",
         "data": {
-          "zone_entities": "Amp zone media players",
-          "sources": "Amp inputs / sources to include",
-          "sources_text": "Amp inputs / sources (comma-separated)",
-          "idle_timeout_s": "Default auto-sleep delay in seconds (0 = immediate)",
-          "startup_volume": "Default wake volume (0.0–1.0)",
-          "max_volume": "Maximum allowed volume cap (0.05–1.0)",
-          "volume_mode": "Volume behavior across joined rooms",
-          "create_join_switches": "Automatically create switches for every room × every source"
-        }
-      },
-      "sources_menu": {
-        "title": "Sources, Room Groups & Opt-In Switches",
-        "description": "Enabled sources: {sources}\nRoom groups: {groups}\nOpt-in switches: {presets}\n\nAttach per-source extras (AirPlay 2 IP, backing player, auto-wake rooms, turntable power sensor), define reusable room groups, add opt-in room/group + source switches, or finish setup.",
-        "menu_options": {
-          "finish": "Finish setup",
-          "configure_source": "Configure a source (AirPlay IP, backing player, auto-wake, power sensor)",
-          "add_group": "Add a room group (e.g. Downstairs, Outside, All Rooms)",
-          "add_preset": "Add an opt-in room/group + source switch"
-        }
-      },
-      "configure_source": {
-        "title": "Choose a Source to Configure",
-        "description": "Select an amp input to attach an AirPlay 2 IP address, backing player, auto-wake rooms, display name, or power sensor.",
-        "data": {
-          "source_name": "Amp source"
-        }
-      },
-      "source_settings": {
-        "title": "Configure Source",
-        "description": "Configuring **{source}**. All fields are optional. For an AirPort Express 2nd Gen (firmware 7.8+), select it from the AirPlay 2 dropdown (or type its local IP address, e.g. 192.168.1.50) for automatic wake/sleep. Leave Display name blank to keep \"{source}\", and leave Auto-sleep delay blank to use the hub default.",
-        "data": {
-          "display_name": "Display name override (optional)",
-          "backing_player": "Backing media player (optional, e.g. Chromecast/Apple TV/WiiM)",
-          "airplay_host": "AirPlay 2 receiver / IP address (optional — pick discovered or enter IP)",
-          "wake_zones": "Auto-wake zones when playback starts (optional)",
-          "idle_timeout_s": "Auto-sleep delay override in seconds (optional)",
-          "power_sensor": "Power sensor for auto on/off (optional, e.g. turntable plug)"
-        }
-      },
-      "source_power": {
-        "title": "Power Sensor Thresholds",
-        "description": "Configure sustained wattage thresholds for **{source}** (e.g. a turntable smart plug).",
-        "data": {
-          "power_on_watts": "Power ON threshold (W)",
-          "power_off_watts": "Power OFF threshold (W)",
-          "power_on_debounce_s": "Power ON sustained delay (s)",
-          "power_off_debounce_s": "Power OFF sustained delay (s)"
-        }
-      },
-      "add_group": {
-        "title": "Add Room Group",
-        "description": "Create a reusable group of rooms (e.g. \"Downstairs\", \"Outside\", or \"All Rooms\") that you can pair with any source. Editing the group later updates every switch using it.",
-        "data": {
-          "group_name": "Group name (e.g. Downstairs, Outside, All Rooms)",
-          "zone_entities": "Rooms in this group"
-        }
-      },
-      "add_preset": {
-        "title": "Add Room/Group + Source Switch",
-        "description": "Create a stateful switch that turns on chosen room(s) to a source when ON and powers them down when OFF. Leave Switch name blank to auto-name it (e.g. \"Downstairs AirPlay\").",
-        "data": {
-          "preset_name": "Switch name (optional — auto-named if blank)",
-          "source_name": "Source",
-          "group_id": "Room group (optional)",
-          "zone_entities": "Rooms (or additional rooms if a group is selected)",
-          "preset_volume": "Volume override 0.0–1.0 (optional — blank restores remembered volume)",
-          "preset_exclusive": "Turn off all other rooms not in this switch when turned ON"
+          "zone_entities": "Rooms (the amp's media players)",
+          "sources": "Sources (the amp's inputs)",
+          "idle_timeout_s": "Turn rooms off this many seconds after playback stops",
+          "startup_volume": "Volume for rooms without a remembered level (0.0–1.0)",
+          "max_volume": "Highest volume allowed (0.05–1.0)"
         }
       }
     },
     "error": {
-      "no_zones": "Select a room group or at least one room.",
-      "no_sources": "Select or enter at least one amp source.",
-      "backing_in_zones": "The backing media player cannot also be one of the amp zones.",
-      "invalid_airplay_host": "Enter a valid IP address or hostname (optional :port, e.g. 192.168.1.50).",
-      "invalid_wake_zones": "Selected rooms must belong to this hub's amp zones.",
-      "duplicate_display_name": "Another enabled source already uses that display name.",
-      "empty_group_name": "Enter a name for this room group.",
-      "duplicate_group_name": "Another room group already uses that name.",
-      "duplicate_preset_name": "Another switch already uses that name.",
-      "invalid_power_thresholds": "Power OFF threshold must be lower than Power ON threshold."
+      "no_zones": "Select at least one room or a room group.",
+      "no_sources": "Select at least one source."
     },
     "abort": {
-      "already_configured": "A Whole Home Audio hub with this name is already configured."
+      "already_configured": "An amplifier with this name is already set up.",
+      "no_amp": "No other integration with media players was found. Set up your amplifier's integration first.",
+      "no_sources_found": "The amplifier's media players don't list any sources. Check that the amplifier is connected."
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "Whole Home Audio Options",
-        "description": "Edit your amp zones and sources, attach AirPlay 2 IP addresses or backing players per source, define reusable room groups, or manage opt-in room/group + source switches.",
+        "title": "Whole Home Audio",
         "menu_options": {
-          "amp_settings": "Amp zones, sources & shared settings",
-          "configure_source": "Configure a source (AirPlay IP, backing player, auto-wake, power sensor)",
-          "groups_menu": "Room groups (Downstairs, Outside, All Rooms, ...)",
-          "presets_menu": "Opt-in room/group + source switches"
+          "configure_source": "Set up a source (AirPlay address, automatic rooms)",
+          "add_preset": "Add a preset switch",
+          "edit_preset": "Edit or remove a preset switch",
+          "add_group": "Add a room group",
+          "edit_group": "Edit or remove a room group",
+          "amp_settings": "Rooms, sources and volume"
         }
       },
       "amp_settings": {
-        "title": "Amp Zones, Sources & Shared Settings",
+        "title": "Rooms, sources and volume",
         "data": {
-          "zone_entities": "Amp zone media players",
-          "sources": "Amp inputs / sources to include",
-          "sources_text": "Amp inputs / sources (comma-separated)",
-          "idle_timeout_s": "Default auto-sleep delay in seconds (0 = immediate)",
-          "startup_volume": "Default wake volume (0.0–1.0)",
-          "max_volume": "Maximum allowed volume cap (0.05–1.0)",
-          "volume_mode": "Volume behavior across joined rooms",
-          "create_join_switches": "Automatically create switches for every room × every source"
+          "zone_entities": "Rooms (the amp's media players)",
+          "sources": "Sources (the amp's inputs)",
+          "idle_timeout_s": "Turn rooms off this many seconds after playback stops",
+          "startup_volume": "Volume for rooms without a remembered level (0.0–1.0)",
+          "max_volume": "Highest volume allowed (0.05–1.0)"
         }
       },
       "configure_source": {
-        "title": "Choose a Source to Configure",
+        "title": "Set up a source",
         "data": {
-          "source_name": "Amp source"
+          "source_name": "Source"
         }
       },
       "source_settings": {
-        "title": "Configure Source",
-        "description": "Configuring **{source}**. All fields are optional. For an AirPort Express 2nd Gen (firmware 7.8+), select it from the AirPlay 2 dropdown (or type its local IP address, e.g. 192.168.1.50) for automatic wake/sleep. Leave Display name blank to keep \"{source}\", and leave Auto-sleep delay blank to use the hub default.",
+        "title": "Set up a source",
+        "description": "Settings for **{source}**, all optional. An AirPort Express (2nd generation, firmware 7.8 or newer) can tell when someone streams to it: choose it from the list or enter its IP address.",
         "data": {
-          "display_name": "Display name override (optional)",
-          "backing_player": "Backing media player (optional, e.g. Chromecast/Apple TV/WiiM)",
-          "airplay_host": "AirPlay 2 receiver / IP address (optional — pick discovered or enter IP)",
-          "wake_zones": "Auto-wake zones when playback starts (optional)",
-          "idle_timeout_s": "Auto-sleep delay override in seconds (optional)",
-          "power_sensor": "Power sensor for auto on/off (optional, e.g. turntable plug)"
-        }
-      },
-      "source_power": {
-        "title": "Power Sensor Thresholds",
-        "description": "Configure sustained wattage thresholds for **{source}**.",
-        "data": {
-          "power_on_watts": "Power ON threshold (W)",
-          "power_off_watts": "Power OFF threshold (W)",
-          "power_on_debounce_s": "Power ON sustained delay (s)",
-          "power_off_debounce_s": "Power OFF sustained delay (s)"
-        }
-      },
-      "groups_menu": {
-        "title": "Room Groups",
-        "description": "Configured room groups: {groups}",
-        "menu_options": {
-          "add_group": "Add room group",
-          "edit_group": "Edit room group",
-          "remove_group": "Remove room group"
+          "airplay_host": "AirPlay receiver or IP address",
+          "wake_zones": "Rooms to turn on when playback starts",
+          "idle_timeout_s": "Turn rooms off this many seconds after playback stops (blank uses the shared setting)",
+          "backing_player": "Media player to show track information and follow the volume of"
         }
       },
       "add_group": {
-        "title": "Add Room Group",
-        "description": "Create a reusable group of rooms (e.g. \"Downstairs\", \"Outside\", or \"All Rooms\") that you can pair with any source. Editing the group later updates every switch using it.",
+        "title": "Add a room group",
+        "description": "A group like \"Downstairs\" can be used by several preset switches. Changing it changes all of them.",
         "data": {
-          "group_name": "Group name (e.g. Downstairs, Outside, All Rooms)",
-          "zone_entities": "Rooms in this group"
+          "group_name": "Group name",
+          "zone_entities": "Rooms"
         }
       },
       "edit_group": {
-        "title": "Choose a Room Group to Edit",
+        "title": "Edit or remove a room group",
         "data": {
           "group_id": "Room group"
         }
       },
       "edit_group_form": {
-        "title": "Edit Room Group",
-        "description": "Updating this group's rooms automatically updates every switch linked to it.",
+        "title": "Edit a room group",
+        "description": "This changes every preset switch using the group. If the group is removed, those switches keep its rooms.",
         "data": {
           "group_name": "Group name",
-          "zone_entities": "Rooms in this group"
-        }
-      },
-      "remove_group": {
-        "title": "Remove Room Group",
-        "description": "Select a room group to delete. Any switches using this group will keep their current rooms as explicit rooms.",
-        "data": {
-          "group_id": "Room group"
-        }
-      },
-      "presets_menu": {
-        "title": "Opt-In Room/Group + Source Switches",
-        "description": "Configured switches: {presets}",
-        "menu_options": {
-          "add_preset": "Add switch",
-          "edit_preset": "Edit switch",
-          "remove_preset": "Remove switch"
+          "zone_entities": "Rooms",
+          "remove": "Remove this group"
         }
       },
       "add_preset": {
-        "title": "Add Room/Group + Source Switch",
-        "description": "Create a stateful switch that turns on chosen room(s) to a source when ON and powers them down when OFF. Leave Switch name blank to auto-name it (e.g. \"Downstairs AirPlay\").",
+        "title": "Add a preset switch",
+        "description": "A switch that plays a source in the chosen rooms. Turning it off turns off those of its rooms still playing that source.",
         "data": {
-          "preset_name": "Switch name (optional — auto-named if blank)",
+          "preset_name": "Switch name (blank names it after its rooms and source)",
           "source_name": "Source",
-          "group_id": "Room group (optional)",
-          "zone_entities": "Rooms (or additional rooms if a group is selected)",
-          "preset_volume": "Volume override 0.0–1.0 (optional — blank restores remembered volume)",
-          "preset_exclusive": "Turn off all other rooms not in this switch when turned ON"
+          "group_id": "Room group",
+          "zone_entities": "Rooms (added to the group's rooms, if one is chosen)",
+          "preset_volume": "Volume from 0.0 to 1.0 (blank keeps each room's last level)",
+          "preset_exclusive": "Turn off all other rooms"
         }
       },
       "edit_preset": {
-        "title": "Choose a Switch to Edit",
+        "title": "Edit or remove a preset switch",
         "data": {
-          "preset_id": "Switch"
+          "preset_id": "Preset switch"
         }
       },
       "edit_preset_form": {
-        "title": "Edit Room/Group + Source Switch",
-        "description": "Update this switch's name, source, room group, rooms, optional volume override, or exclusive mode.",
+        "title": "Edit a preset switch",
         "data": {
-          "preset_name": "Switch name (optional — auto-named if blank)",
+          "preset_name": "Switch name (blank names it after its rooms and source)",
           "source_name": "Source",
-          "group_id": "Room group (optional)",
-          "zone_entities": "Rooms (or additional rooms if a group is selected)",
-          "preset_volume": "Volume override 0.0–1.0 (optional — blank restores remembered volume)",
-          "preset_exclusive": "Turn off all other rooms not in this switch when turned ON"
-        }
-      },
-      "remove_preset": {
-        "title": "Remove Switch",
-        "description": "Select a switch to delete. Its entity will be removed automatically.",
-        "data": {
-          "preset_id": "Switch"
+          "group_id": "Room group",
+          "zone_entities": "Rooms (added to the group's rooms, if one is chosen)",
+          "preset_volume": "Volume from 0.0 to 1.0 (blank keeps each room's last level)",
+          "preset_exclusive": "Turn off all other rooms",
+          "remove": "Remove this switch"
         }
       }
     },
     "error": {
-      "no_zones": "Select a room group or at least one room.",
-      "no_sources": "Select or enter at least one amp source.",
-      "backing_in_zones": "The backing media player cannot also be one of the amp zones.",
-      "invalid_airplay_host": "Enter a valid IP address or hostname (optional :port, e.g. 192.168.1.50).",
-      "invalid_wake_zones": "Selected rooms must belong to this hub's amp zones.",
-      "duplicate_display_name": "Another enabled source already uses that display name.",
-      "empty_group_name": "Enter a name for this room group.",
-      "duplicate_group_name": "Another room group already uses that name.",
-      "duplicate_preset_name": "Another switch already uses that name.",
-      "invalid_power_thresholds": "Power OFF threshold must be lower than Power ON threshold."
+      "no_zones": "Select at least one room or a room group.",
+      "no_sources": "Select at least one source.",
+      "invalid_airplay_host": "Enter a valid IP address or hostname, like 192.168.1.50.",
+      "empty_name": "Enter a name.",
+      "duplicate_name": "That name is already in use."
     }
   }
 }

@@ -4,33 +4,20 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
-from homeassistant.helpers import (
-    config_validation as cv,
-    device_registry as dr,
-    entity_registry as er,
-)
+from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.storage import Store
 
 from .const import (
-    ATTR_ZONES,
     CONF_AIRPLAY_HOST,
     CONF_BACKING_PLAYER,
-    CONF_CREATE_JOIN_SWITCHES,
-    CONF_DISPLAY_NAME,
     CONF_GROUP_ID,
     CONF_GROUP_NAME,
     CONF_HUB_NAME,
     CONF_IDLE_TIMEOUT_S,
     CONF_MAX_VOLUME,
-    CONF_POWER_OFF_DEBOUNCE_S,
-    CONF_POWER_OFF_WATTS,
-    CONF_POWER_ON_DEBOUNCE_S,
-    CONF_POWER_ON_WATTS,
-    CONF_POWER_SENSOR,
     CONF_PRESET_EXCLUSIVE,
     CONF_PRESET_ID,
     CONF_PRESET_NAME,
@@ -41,28 +28,18 @@ from .const import (
     CONF_SOURCE_NAME,
     CONF_SOURCES,
     CONF_STARTUP_VOLUME,
-    CONF_VOLUME_MODE,
     CONF_WAKE_ZONES,
     CONF_ZONE_ENTITIES,
     DEFAULT_AIRPLAY_POLL_S,
-    DEFAULT_CREATE_JOIN_SWITCHES,
     DEFAULT_IDLE_TIMEOUT_S,
     DEFAULT_MAX_VOLUME,
-    DEFAULT_POWER_OFF_DEBOUNCE_S,
-    DEFAULT_POWER_OFF_WATTS,
-    DEFAULT_POWER_ON_DEBOUNCE_S,
     DEFAULT_POWER_ON_DELAY_S,
-    DEFAULT_POWER_ON_WATTS,
     DEFAULT_STARTUP_VOLUME,
-    DEFAULT_VOLUME_MODE,
     DOMAIN,
     INTEGRATION_NAME,
     PLATFORMS,
-    SERVICE_UNJOIN,
-    VOLUME_MODES,
     all_zones_off_unique_id,
     hub_device_identifier,
-    join_switch_unique_id,
     preset_switch_unique_id,
     source_device_identifier,
     stream_unique_id,
@@ -119,15 +96,9 @@ def _hub_settings_from_entry(entry: ConfigEntry) -> HubSettings:
     hub_name = str(entry.data.get(CONF_HUB_NAME) or entry.title or INTEGRATION_NAME)
     zone_entities = tuple(cfg.get(CONF_ZONE_ENTITIES, ()))
     zone_set = set(zone_entities)
-    raw_mode = str(cfg.get(CONF_VOLUME_MODE, DEFAULT_VOLUME_MODE))
-    volume_mode = raw_mode if raw_mode in VOLUME_MODES else DEFAULT_VOLUME_MODE
     default_idle_timeout_s = float(cfg.get(CONF_IDLE_TIMEOUT_S, DEFAULT_IDLE_TIMEOUT_S))
     startup_volume = float(cfg.get(CONF_STARTUP_VOLUME, DEFAULT_STARTUP_VOLUME))
     max_volume = float(cfg.get(CONF_MAX_VOLUME, DEFAULT_MAX_VOLUME))
-    create_join_switches = bool(
-        cfg.get(CONF_CREATE_JOIN_SWITCHES, DEFAULT_CREATE_JOIN_SWITCHES)
-    )
-
     source_configs: dict[str, dict[str, Any]] = cfg.get(CONF_SOURCE_CONFIGS) or {}
     streams: list[StreamSettings] = []
     enabled_sources: set[str] = set()
@@ -137,7 +108,6 @@ def _hub_settings_from_entry(entry: ConfigEntry) -> HubSettings:
             continue
         enabled_sources.add(source_name)
         sc = source_configs.get(source_name) or {}
-        display_name = str(sc.get(CONF_DISPLAY_NAME) or "").strip() or source_name
         wake_zones = tuple(z for z in sc.get(CONF_WAKE_ZONES, ()) if z in zone_set)
         raw_idle = sc.get(CONF_IDLE_TIMEOUT_S)
         idle_timeout_s = (
@@ -145,7 +115,6 @@ def _hub_settings_from_entry(entry: ConfigEntry) -> HubSettings:
         )
         streams.append(
             StreamSettings(
-                stream_name=display_name,
                 source_name=source_name,
                 zone_entities=zone_entities,
                 backing_player=str(sc.get(CONF_BACKING_PLAYER) or ""),
@@ -155,19 +124,6 @@ def _hub_settings_from_entry(entry: ConfigEntry) -> HubSettings:
                 idle_timeout_s=idle_timeout_s,
                 startup_volume=startup_volume,
                 max_volume=max_volume,
-                volume_mode=volume_mode,
-                create_join_switches=create_join_switches,
-                power_sensor=str(sc.get(CONF_POWER_SENSOR) or ""),
-                power_on_watts=float(sc.get(CONF_POWER_ON_WATTS, DEFAULT_POWER_ON_WATTS)),
-                power_off_watts=float(
-                    sc.get(CONF_POWER_OFF_WATTS, DEFAULT_POWER_OFF_WATTS)
-                ),
-                power_on_debounce_s=float(
-                    sc.get(CONF_POWER_ON_DEBOUNCE_S, DEFAULT_POWER_ON_DEBOUNCE_S)
-                ),
-                power_off_debounce_s=float(
-                    sc.get(CONF_POWER_OFF_DEBOUNCE_S, DEFAULT_POWER_OFF_DEBOUNCE_S)
-                ),
                 power_on_delay_s=DEFAULT_POWER_ON_DELAY_S,
             )
         )
@@ -254,11 +210,6 @@ def _prune_stale_registry_entries(
             source_device_identifier(entry.entry_id, stream.source_name)
         )
         expected_unique_ids.add(stream_unique_id(entry.entry_id, stream.source_name))
-        if stream.create_join_switches:
-            for zone_id in stream.zone_entities:
-                expected_unique_ids.add(
-                    join_switch_unique_id(entry.entry_id, stream.source_name, zone_id)
-                )
 
     ent_reg = er.async_get(hass)
     for ent in er.async_entries_for_config_entry(ent_reg, entry.entry_id):
@@ -271,81 +222,33 @@ def _prune_stale_registry_entries(
             dev_reg.async_remove_device(dev.id)
 
 
-_UNJOIN_SCHEMA = vol.Schema(
-    {
-        vol.Required("entity_id"): cv.entity_ids,
-        vol.Required(ATTR_ZONES): cv.entity_ids,
-    },
-    extra=vol.ALLOW_EXTRA,
-)
-
-
-def _register_services(hass: HomeAssistant) -> None:
-    if hass.services.has_service(DOMAIN, SERVICE_UNJOIN):
-        return
-
-    async def _handle_unjoin(call: ServiceCall) -> None:
-        registry = er.async_get(hass)
-        zones: list[str] = call.data[ATTR_ZONES]
-        for target_entity_id in call.data["entity_id"]:
-            ent = registry.async_get(target_entity_id)
-            if ent is None or not ent.config_entry_id:
-                continue
-            entry = hass.config_entries.async_get_entry(ent.config_entry_id)
-            if entry is None or entry.domain != DOMAIN:
-                continue
-            runtime: WholeHomeAudioRuntime | None = getattr(entry, "runtime_data", None)
-            if runtime is None:
-                continue
-            for coord in runtime.hub.all_streams():
-                if stream_unique_id(entry.entry_id, coord.settings.source_name) == ent.unique_id:
-                    await coord.unjoin_zones(zones)
-                    break
-
-    hass.services.async_register(
-        DOMAIN, SERVICE_UNJOIN, _handle_unjoin, schema=_UNJOIN_SCHEMA
-    )
-
-
-def _attach_stream_listeners(
+def _attach_backing_listener(
     hass: HomeAssistant, entry: ConfigEntry, coordinator: StreamCoordinator
 ) -> None:
-    """Attach optional backing-player and power-sensor listeners for one source."""
-    if coordinator.settings.backing_player:
-        @callback
-        def _on_backing_change(event: Event) -> None:
-            old_state = event.data.get("old_state")
-            new_state = event.data.get("new_state")
-            if new_state is None:
-                return
-            vol_level = new_state.attributes.get("volume_level")
-            hass.async_create_task(
-                coordinator.handle_backing_state(
-                    old_state.state if old_state is not None else None,
-                    new_state.state,
-                    float(vol_level) if isinstance(vol_level, (int, float)) else None,
-                )
-            )
+    """Follow the optional backing player of one source."""
+    if not coordinator.settings.backing_player:
+        return
 
-        entry.async_on_unload(
-            async_track_state_change_event(
-                hass, [coordinator.settings.backing_player], _on_backing_change
+    @callback
+    def _on_backing_change(event: Event) -> None:
+        old_state = event.data.get("old_state")
+        new_state = event.data.get("new_state")
+        if new_state is None:
+            return
+        vol_level = new_state.attributes.get("volume_level")
+        hass.async_create_task(
+            coordinator.handle_backing_state(
+                old_state.state if old_state is not None else None,
+                new_state.state,
+                float(vol_level) if isinstance(vol_level, (int, float)) else None,
             )
         )
 
-    if coordinator.settings.power_sensor:
-        @callback
-        def _on_power_change(event: Event) -> None:
-            new_state = event.data.get("new_state")
-            if new_state is None:
-                return
-            hass.async_create_task(coordinator.handle_power_reading(new_state.state))
-
-        entry.async_on_unload(
-            async_track_state_change_event(
-                hass, [coordinator.settings.power_sensor], _on_power_change
-            )
+    entry.async_on_unload(
+        async_track_state_change_event(
+            hass, [coordinator.settings.backing_player], _on_backing_change
         )
+    )
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -400,10 +303,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
 
     for coord in hub.all_streams():
-        _attach_stream_listeners(hass, entry, coord)
+        _attach_backing_listener(hass, entry, coord)
 
     entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
-    _register_services(hass)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     hub.start_monitors()
     return True
@@ -414,15 +316,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     runtime: WholeHomeAudioRuntime = entry.runtime_data
     await runtime.hub.shutdown()
     await runtime.volume_store.async_save(runtime.hub.zone_volumes())
-    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    if unloaded and not [
-        other
-        for other in hass.config_entries.async_loaded_entries(DOMAIN)
-        if other.entry_id != entry.entry_id
-    ]:
-        if hass.services.has_service(DOMAIN, SERVICE_UNJOIN):
-            hass.services.async_remove(DOMAIN, SERVICE_UNJOIN)
-    return unloaded
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:

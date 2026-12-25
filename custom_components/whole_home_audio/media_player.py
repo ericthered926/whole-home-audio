@@ -23,6 +23,7 @@ from .coordinator import AudioHub, StreamCoordinator
 _BASE_FEATURES = (
     MediaPlayerEntityFeature.GROUPING
     | MediaPlayerEntityFeature.VOLUME_MUTE
+    | MediaPlayerEntityFeature.VOLUME_SET
     | MediaPlayerEntityFeature.TURN_ON
     | MediaPlayerEntityFeature.TURN_OFF
 )
@@ -74,7 +75,7 @@ class StreamMediaPlayer(MediaPlayerEntity):
         self._attr_device_info = DeviceInfo(
             identifiers={source_device_identifier(entry.entry_id, source_name)},
             via_device_id=hub_device_id,
-            name=coordinator.settings.stream_name,
+            name=source_name,
             manufacturer=INTEGRATION_NAME,
             model="Shared Audio Source",
         )
@@ -108,8 +109,6 @@ class StreamMediaPlayer(MediaPlayerEntity):
     @property
     def supported_features(self) -> MediaPlayerEntityFeature:
         features = _BASE_FEATURES
-        if self._coordinator.settings.volume_mode != "independent":
-            features |= MediaPlayerEntityFeature.VOLUME_SET
         backing = self._backing_state()
         if backing is not None:
             raw = backing.attributes.get("supported_features", 0)
@@ -157,7 +156,6 @@ class StreamMediaPlayer(MediaPlayerEntity):
             "airplay_host": self._coordinator.settings.airplay_host or None,
             "airplay_active": self._coordinator.airplay_active,
             "joined_count": len(self._coordinator.active_zones()),
-            "volume_mode": self._coordinator.settings.volume_mode,
             "max_volume": self._coordinator.settings.max_volume,
         }
 
