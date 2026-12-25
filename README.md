@@ -35,7 +35,6 @@ under **Settings → Devices & Services**. See **[docs/setup.md](docs/setup.md)*
 full step-by-step configuration, entity reference, and dashboard/HomeKit tips.
 
 Before publishing to the Marketplace catalog:
-- Update `codeowners`, `documentation`, and `issue_tracker` in `manifest.json`.
 - Add `custom_components/whole_home_audio/brand/icon.png`.
 - Tag a GitHub release matching `manifest.json`'s `version`.
 

@@ -8,7 +8,7 @@ Home Assistant **Marketplace** custom integration (`custom_components/whole_home
 - **Rename-friendly metadata:** keep `DOMAIN` and `INTEGRATION_NAME` centralized in `const.py` with no hardcoded domain strings in logic. Renaming touches: folder `custom_components/<domain>/`, `manifest.json`, `const.py`, `hacs.json`, `strings.json` / `translations/en.json`, and `services.yaml`.
 - **HA 2026.11+ patterns:** use `entry.runtime_data` (not `hass.data`), modern `OptionsFlow` (no manual `__init__` assigning `self.config_entry`), `_attr_name = None` on the primary `media_player` entity (with `_attr_has_entity_name = True`), and keep `strings.json` identical to `translations/en.json`.
 - **Verification limits:** HA Core is not installed locally, so `__init__.py`, `config_flow.py`, `media_player.py`, `switch.py`, and `button.py` are syntax-checked only (`py_compile`), not runtime-tested against HA.
-- **Pre-publish placeholders:** `manifest.json` still has placeholder `OWNER` URLs and empty `codeowners`, and `custom_components/whole_home_audio/brand/icon.png` does not exist yet.
+- **Pre-publish checklist:** `custom_components/whole_home_audio/brand/icon.png` does not exist yet.
 
 ## Verification commands
 
