@@ -12,11 +12,17 @@ from __future__ import annotations
 DOMAIN = "whole_home_audio"
 INTEGRATION_NAME = "Whole Home Audio"
 
-# Config / options keys
-CONF_STREAM_NAME = "stream_name"
-CONF_SOURCE_NAME = "source_name"
+# Config / options keys (amp-first hub + per-source overrides)
+CONF_HUB_NAME = "hub_name"
 CONF_AMP_INTEGRATION = "amp_integration"
 CONF_ZONE_ENTITIES = "zone_entities"
+CONF_SOURCES = "sources"
+CONF_SOURCES_TEXT = "sources_text"
+CONF_SOURCE_CONFIGS = "source_configs"
+
+# Per-source config keys (and shared defaults where applicable)
+CONF_SOURCE_NAME = "source_name"
+CONF_DISPLAY_NAME = "display_name"
 CONF_BACKING_PLAYER = "backing_player"
 CONF_WAKE_ZONES = "wake_zones"
 CONF_IDLE_TIMEOUT_S = "idle_timeout_s"
@@ -30,7 +36,7 @@ CONF_POWER_OFF_WATTS = "power_off_watts"
 CONF_POWER_ON_DEBOUNCE_S = "power_on_debounce_s"
 CONF_POWER_OFF_DEBOUNCE_S = "power_off_debounce_s"
 
-# Volume sync modes for a stream's active/joined zones
+# Volume sync modes for a source's active/joined zones
 VOLUME_MODE_RELATIVE = "relative"        # shift all joined zones by the same delta
 VOLUME_MODE_SYNC = "sync"                # flatten all joined zones to the same level
 VOLUME_MODE_INDEPENDENT = "independent"  # leave each zone's volume untouched
@@ -56,3 +62,28 @@ SERVICE_UNJOIN = "unjoin"
 ATTR_ZONES = "zones"
 
 PLATFORMS: tuple[str, ...] = ("media_player", "switch", "button")
+
+
+def hub_device_identifier(entry_id: str) -> tuple[str, str]:
+    """Return the DeviceInfo identifier for the amp hub device."""
+    return (DOMAIN, entry_id)
+
+
+def source_device_identifier(entry_id: str, source_name: str) -> tuple[str, str]:
+    """Return the DeviceInfo identifier for one source device under a hub."""
+    return (DOMAIN, f"{entry_id}::{source_name}")
+
+
+def stream_unique_id(entry_id: str, source_name: str) -> str:
+    """Return the unique_id for a source's grouped media_player entity."""
+    return f"{entry_id}::{source_name}::stream"
+
+
+def join_switch_unique_id(entry_id: str, source_name: str, zone_entity_id: str) -> str:
+    """Return the unique_id for a source/zone join switch entity."""
+    return f"{entry_id}::{source_name}::join::{zone_entity_id}"
+
+
+def all_zones_off_unique_id(entry_id: str) -> str:
+    """Return the unique_id for the hub-level All Zones Off button entity."""
+    return f"{entry_id}::all_zones_off"

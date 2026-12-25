@@ -54,11 +54,17 @@ class StreamSettings:
 class StreamCoordinator:
     """Coordinates amp zone media_players around one shared input/source."""
 
-    def __init__(self, settings: StreamSettings, adapter: HaAdapter) -> None:
+    def __init__(
+        self,
+        settings: StreamSettings,
+        adapter: HaAdapter,
+        *,
+        lock: asyncio.Lock | None = None,
+    ) -> None:
         self.settings = settings
         self.adapter = adapter
         self.mixer = ProportionalMixer(max_volume=settings.max_volume)
-        self._lock = asyncio.Lock()
+        self._lock = lock if lock is not None else asyncio.Lock()
         self._last_backing_volume: float | None = None
         self._idle_task: asyncio.Task | None = None
         self._plug_state = "unknown"
@@ -442,3 +448,65 @@ class StreamCoordinator:
             except asyncio.CancelledError:
                 pass
         self._plug_task = None
+
+
+@dataclass(frozen=True)
+class HubSettings:
+    """Settings for one multi-zone amp hub managing multiple shared sources."""
+
+    hub_name: str
+    zone_entities: tuple[str, ...]
+    streams: tuple[StreamSettings, ...]
+
+
+class AudioHub:
+    """Manages all enabled sources for a single multi-zone amp entry.
+
+    Shares one ``asyncio.Lock`` across all source coordinators so commands to
+    serial/network matrix amps are strictly ordered, and provides a single
+    amp-wide ``all_zones_off`` action and zone state fan-out.
+    """
+
+    def __init__(self, settings: HubSettings, adapter: HaAdapter) -> None:
+        self.settings = settings
+        self.adapter = adapter
+        self._lock = asyncio.Lock()
+        self.streams: dict[str, StreamCoordinator] = {
+            stream_cfg.source_name: StreamCoordinator(
+                stream_cfg, adapter, lock=self._lock
+            )
+            for stream_cfg in settings.streams
+        }
+
+    def all_streams(self) -> list[StreamCoordinator]:
+        return list(self.streams.values())
+
+    def get_stream(self, source_name: str) -> StreamCoordinator | None:
+        return self.streams.get(source_name)
+
+    def remember_zone_volume(self, entity_id: str) -> None:
+        """Record a zone's latest positive volume across every stream."""
+        for coord in self.streams.values():
+            coord.remember_zone_volume(entity_id)
+
+    def on_zone_change(self, entity_id: str | None) -> None:
+        """Handle a zone state change event across all sources."""
+        if isinstance(entity_id, str):
+            self.remember_zone_volume(entity_id)
+        for coord in self.streams.values():
+            coord.notify()
+
+    async def all_zones_off(self) -> None:
+        """Cancel idle timers across all sources and power off every zone once."""
+        async with self._lock:
+            for coord in self.streams.values():
+                await coord._cancel_idle_task()
+            for zone in self.settings.zone_entities:
+                await self.adapter.call_service("media_player", "turn_off", {"entity_id": zone})
+            for coord in self.streams.values():
+                coord.notify()
+
+    async def shutdown(self) -> None:
+        """Cancel all timers across every source coordinator."""
+        for coord in self.streams.values():
+            await coord.shutdown()

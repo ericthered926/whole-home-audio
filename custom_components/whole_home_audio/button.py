@@ -1,4 +1,4 @@
-"""All-zones-off button entity for Whole Home Audio."""
+"""Hub-level All Zones Off button entity for Whole Home Audio."""
 from __future__ import annotations
 
 from homeassistant.components.button import ButtonEntity
@@ -7,8 +7,12 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN, INTEGRATION_NAME
-from .coordinator import StreamCoordinator
+from .const import (
+    INTEGRATION_NAME,
+    all_zones_off_unique_id,
+    hub_device_identifier,
+)
+from .coordinator import AudioHub
 
 
 async def async_setup_entry(
@@ -16,26 +20,26 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    coordinator: StreamCoordinator = entry.runtime_data
-    async_add_entities([AllZonesOffButton(entry, coordinator)])
+    hub: AudioHub = entry.runtime_data
+    async_add_entities([AllZonesOffButton(entry, hub)])
 
 
 class AllZonesOffButton(ButtonEntity):
-    """Turns off every amp zone configured for this stream entry."""
+    """Turns off every amp zone configured on this Whole Home Audio hub."""
 
     _attr_has_entity_name = True
     _attr_name = "All Zones Off"
     _attr_icon = "mdi:power-off"
 
-    def __init__(self, entry: ConfigEntry, coordinator: StreamCoordinator) -> None:
-        self._coordinator = coordinator
-        self._attr_unique_id = f"{entry.entry_id}_all_zones_off"
+    def __init__(self, entry: ConfigEntry, hub: AudioHub) -> None:
+        self._hub = hub
+        self._attr_unique_id = all_zones_off_unique_id(entry.entry_id)
         self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, entry.entry_id)},
-            name=coordinator.settings.stream_name,
+            identifiers={hub_device_identifier(entry.entry_id)},
+            name=hub.settings.hub_name,
             manufacturer=INTEGRATION_NAME,
-            model="Shared Audio Stream",
+            model="Multi-Zone Audio Hub",
         )
 
     async def async_press(self) -> None:
-        await self._coordinator.all_zones_off()
+        await self._hub.all_zones_off()

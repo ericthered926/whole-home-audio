@@ -1,6 +1,7 @@
-"""Config and options flows for Whole Home Audio."""
+"""Amp-first config and options flows for Whole Home Audio."""
 from __future__ import annotations
 
+import copy
 from typing import Any
 
 import voluptuous as vol
@@ -12,6 +13,8 @@ from .const import (
     CONF_AMP_INTEGRATION,
     CONF_BACKING_PLAYER,
     CONF_CREATE_JOIN_SWITCHES,
+    CONF_DISPLAY_NAME,
+    CONF_HUB_NAME,
     CONF_IDLE_TIMEOUT_S,
     CONF_MAX_VOLUME,
     CONF_POWER_OFF_DEBOUNCE_S,
@@ -19,9 +22,11 @@ from .const import (
     CONF_POWER_ON_DEBOUNCE_S,
     CONF_POWER_ON_WATTS,
     CONF_POWER_SENSOR,
+    CONF_SOURCE_CONFIGS,
     CONF_SOURCE_NAME,
+    CONF_SOURCES,
+    CONF_SOURCES_TEXT,
     CONF_STARTUP_VOLUME,
-    CONF_STREAM_NAME,
     CONF_VOLUME_MODE,
     CONF_WAKE_ZONES,
     CONF_ZONE_ENTITIES,
@@ -35,6 +40,7 @@ from .const import (
     DEFAULT_STARTUP_VOLUME,
     DEFAULT_VOLUME_MODE,
     DOMAIN,
+    INTEGRATION_NAME,
     VOLUME_MODE_INDEPENDENT,
     VOLUME_MODE_RELATIVE,
     VOLUME_MODE_SYNC,
@@ -70,15 +76,66 @@ def _sources_for_zones(hass: HomeAssistant, zone_entities: list[str]) -> list[st
         if state is None:
             continue
         for src in state.attributes.get("source_list") or ():
-            src_s = str(src)
-            if src_s not in seen:
+            src_s = str(src).strip()
+            if src_s and src_s not in seen:
                 seen.add(src_s)
                 sources.append(src_s)
     return sources
 
 
+def _merge_source_options(discovered: list[str], existing: list[str]) -> list[str]:
+    """Ensure previously selected sources remain selectable even if amp is offline."""
+    out = list(discovered)
+    seen = set(out)
+    for src in existing:
+        src_s = str(src).strip()
+        if src_s and src_s not in seen:
+            seen.add(src_s)
+            out.append(src_s)
+    return out
+
+
+def _parse_sources_text(raw: str) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for part in str(raw or "").split(","):
+        cleaned = part.strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            out.append(cleaned)
+    return out
+
+
+def _source_tags(sc: dict[str, Any]) -> list[str]:
+    tags: list[str] = []
+    if sc.get(CONF_BACKING_PLAYER):
+        tags.append(f"backing: {sc[CONF_BACKING_PLAYER]}")
+    if sc.get(CONF_WAKE_ZONES):
+        count = len(sc[CONF_WAKE_ZONES])
+        tags.append(f"{count} auto-wake")
+    if sc.get(CONF_POWER_SENSOR):
+        tags.append("power sensor")
+    return tags
+
+
+def _source_label(source_name: str, sc: dict[str, Any]) -> str:
+    display = str(sc.get(CONF_DISPLAY_NAME) or "").strip()
+    base = f"{source_name} → {display}" if display and display != source_name else source_name
+    tags = _source_tags(sc)
+    return f"{base} ({', '.join(tags)})" if tags else base
+
+
+def _source_summary(sources: list[str], source_configs: dict[str, dict[str, Any]]) -> str:
+    return ", ".join(_source_label(src, source_configs.get(src) or {}) for src in sources)
+
+
 def _optional_entity(
-    key: str, current: Any, domain: str
+    key: str,
+    current: Any,
+    domain: str,
+    *,
+    include_entities: list[str] | None = None,
+    exclude_entities: list[str] | None = None,
 ) -> tuple[vol.Optional, selector.EntitySelector]:
     """Build an optional EntitySelector without passing an invalid '' default."""
     value = current or None
@@ -87,17 +144,26 @@ def _optional_entity(
         if value
         else vol.Optional(key)
     )
-    return marker, selector.EntitySelector(
-        selector.EntitySelectorConfig(domain=domain, multiple=False)
+    cfg_kwargs: dict[str, Any] = {"domain": domain, "multiple": False}
+    if include_entities:
+        cfg_kwargs["include_entities"] = include_entities
+    if exclude_entities:
+        cfg_kwargs["exclude_entities"] = exclude_entities
+    return marker, selector.EntitySelector(selector.EntitySelectorConfig(**cfg_kwargs))
+
+
+def _optional_text(key: str, current: Any) -> tuple[vol.Optional, selector.TextSelector]:
+    value = str(current or "").strip() or None
+    marker = (
+        vol.Optional(key, description={"suggested_value": value})
+        if value
+        else vol.Optional(key)
     )
+    return marker, selector.TextSelector()
 
 
 def _user_schema(hass: HomeAssistant, defaults: dict[str, Any]) -> vol.Schema:
-    fields: dict[Any, Any] = {
-        vol.Required(CONF_STREAM_NAME, default=defaults.get(CONF_STREAM_NAME, "")): (
-            selector.TextSelector()
-        ),
-    }
+    fields: dict[Any, Any] = {}
     integrations = _amp_integrations(hass)
     if integrations:
         current = defaults.get(CONF_AMP_INTEGRATION) or None
@@ -109,36 +175,12 @@ def _user_schema(hass: HomeAssistant, defaults: dict[str, Any]) -> vol.Schema:
         fields[marker] = selector.SelectSelector(
             selector.SelectSelectorConfig(options=integrations, mode="dropdown")
         )
+    name_key, name_sel = _optional_text(CONF_HUB_NAME, defaults.get(CONF_HUB_NAME))
+    fields[name_key] = name_sel
     return vol.Schema(fields)
 
 
-def _stream_schema(
-    defaults: dict[str, Any],
-    source_options: list[str],
-) -> vol.Schema:
-    backing_key, backing_sel = _optional_entity(
-        CONF_BACKING_PLAYER, defaults.get(CONF_BACKING_PLAYER), "media_player"
-    )
-    power_key, power_sel = _optional_entity(
-        CONF_POWER_SENSOR, defaults.get(CONF_POWER_SENSOR), "sensor"
-    )
-    source_default = defaults.get(CONF_SOURCE_NAME) or None
-    source_key: Any = (
-        vol.Required(CONF_SOURCE_NAME, description={"suggested_value": source_default})
-        if source_default
-        else vol.Required(CONF_SOURCE_NAME)
-    )
-    source_selector: Any = (
-        selector.SelectSelector(
-            selector.SelectSelectorConfig(
-                options=source_options,
-                custom_value=True,
-                mode="dropdown",
-            )
-        )
-        if source_options
-        else selector.TextSelector()
-    )
+def _zones_schema(defaults: dict[str, Any]) -> vol.Schema:
     return vol.Schema(
         {
             vol.Required(
@@ -146,13 +188,45 @@ def _stream_schema(
             ): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="media_player", multiple=True)
             ),
-            source_key: source_selector,
-            backing_key: backing_sel,
-            vol.Optional(
-                CONF_WAKE_ZONES, default=defaults.get(CONF_WAKE_ZONES, [])
-            ): selector.EntitySelector(
-                selector.EntitySelectorConfig(domain="media_player", multiple=True)
-            ),
+        }
+    )
+
+
+def _setup_schema(
+    defaults: dict[str, Any],
+    source_options: list[str],
+) -> vol.Schema:
+    fields: dict[Any, Any] = {
+        vol.Required(
+            CONF_ZONE_ENTITIES, default=defaults.get(CONF_ZONE_ENTITIES, [])
+        ): selector.EntitySelector(
+            selector.EntitySelectorConfig(domain="media_player", multiple=True)
+        ),
+    }
+    if source_options:
+        default_sources = [
+            s for s in defaults.get(CONF_SOURCES, source_options) if s in source_options
+        ]
+        fields[vol.Required(CONF_SOURCES, default=default_sources)] = selector.SelectSelector(
+            selector.SelectSelectorConfig(
+                options=source_options,
+                multiple=True,
+                mode="list",
+            )
+        )
+    else:
+        fields[
+            vol.Required(
+                CONF_SOURCES_TEXT,
+                default=defaults.get(
+                    CONF_SOURCES_TEXT,
+                    ", ".join(defaults.get(CONF_SOURCES, [])),
+                ),
+            )
+        ] = selector.TextSelector()
+
+    fields.update(
+        {
             vol.Optional(
                 CONF_IDLE_TIMEOUT_S,
                 default=defaults.get(CONF_IDLE_TIMEOUT_S, DEFAULT_IDLE_TIMEOUT_S),
@@ -195,8 +269,71 @@ def _stream_schema(
             ),
             vol.Optional(
                 CONF_CREATE_JOIN_SWITCHES,
-                default=defaults.get(CONF_CREATE_JOIN_SWITCHES, DEFAULT_CREATE_JOIN_SWITCHES),
+                default=defaults.get(
+                    CONF_CREATE_JOIN_SWITCHES, DEFAULT_CREATE_JOIN_SWITCHES
+                ),
             ): selector.BooleanSelector(),
+        }
+    )
+    return vol.Schema(fields)
+
+
+def _select_source_schema(
+    sources: list[str], source_configs: dict[str, dict[str, Any]]
+) -> vol.Schema:
+    options = [
+        {"value": src, "label": _source_label(src, source_configs.get(src) or {})}
+        for src in sources
+    ]
+    return vol.Schema(
+        {
+            vol.Required(CONF_SOURCE_NAME, default=sources[0]): selector.SelectSelector(
+                selector.SelectSelectorConfig(options=options, mode="dropdown")
+            ),
+        }
+    )
+
+
+def _source_settings_schema(
+    current_cfg: dict[str, Any],
+    zone_entities: list[str],
+) -> vol.Schema:
+    display_key, display_sel = _optional_text(
+        CONF_DISPLAY_NAME, current_cfg.get(CONF_DISPLAY_NAME)
+    )
+    backing_key, backing_sel = _optional_entity(
+        CONF_BACKING_PLAYER,
+        current_cfg.get(CONF_BACKING_PLAYER),
+        "media_player",
+        exclude_entities=zone_entities,
+    )
+    power_key, power_sel = _optional_entity(
+        CONF_POWER_SENSOR,
+        current_cfg.get(CONF_POWER_SENSOR),
+        "sensor",
+    )
+    wake_default = [z for z in current_cfg.get(CONF_WAKE_ZONES, []) if z in zone_entities]
+    wake_cfg_kwargs: dict[str, Any] = {"domain": "media_player", "multiple": True}
+    if zone_entities:
+        wake_cfg_kwargs["include_entities"] = zone_entities
+
+    idle_override = current_cfg.get(CONF_IDLE_TIMEOUT_S)
+    idle_key: Any = (
+        vol.Optional(CONF_IDLE_TIMEOUT_S, description={"suggested_value": idle_override})
+        if idle_override is not None
+        else vol.Optional(CONF_IDLE_TIMEOUT_S)
+    )
+
+    return vol.Schema(
+        {
+            display_key: display_sel,
+            backing_key: backing_sel,
+            vol.Optional(
+                CONF_WAKE_ZONES, default=wake_default
+            ): selector.EntitySelector(selector.EntitySelectorConfig(**wake_cfg_kwargs)),
+            idle_key: selector.NumberSelector(
+                selector.NumberSelectorConfig(min=0, max=7200, step=15, mode="box")
+            ),
             power_key: power_sel,
         }
     )
@@ -233,17 +370,64 @@ def _power_schema(defaults: dict[str, Any]) -> vol.Schema:
     )
 
 
-def _validate_stream(user_input: dict[str, Any]) -> dict[str, str]:
-    zones = set(user_input.get(CONF_ZONE_ENTITIES) or [])
+def _extract_and_validate_setup(
+    user_input: dict[str, Any], has_source_options: bool
+) -> tuple[dict[str, str], list[str]]:
+    zones = list(user_input.get(CONF_ZONE_ENTITIES) or [])
     if not zones:
-        return {"base": "no_zones"}
+        return {"base": "no_zones"}, []
+    if has_source_options:
+        sources = [str(s).strip() for s in user_input.get(CONF_SOURCES) or [] if str(s).strip()]
+    else:
+        sources = _parse_sources_text(user_input.get(CONF_SOURCES_TEXT, ""))
+    if not sources:
+        return {"base": "no_sources"}, []
+    return {}, sources
+
+
+def _validate_source_settings(
+    source_name: str,
+    user_input: dict[str, Any],
+    zone_entities: list[str],
+    all_sources: list[str],
+    all_source_configs: dict[str, dict[str, Any]],
+) -> dict[str, str]:
+    zones = set(zone_entities)
     backing = user_input.get(CONF_BACKING_PLAYER)
     if backing and backing in zones:
         return {"base": "backing_in_zones"}
     wake = set(user_input.get(CONF_WAKE_ZONES) or [])
     if not wake.issubset(zones):
         return {"base": "invalid_wake_zones"}
+
+    effective_name = str(user_input.get(CONF_DISPLAY_NAME) or "").strip() or source_name
+    for other in all_sources:
+        if other == source_name:
+            continue
+        other_cfg = all_source_configs.get(other) or {}
+        other_name = str(other_cfg.get(CONF_DISPLAY_NAME) or "").strip() or other
+        if other_name.lower() == effective_name.lower():
+            return {"base": "duplicate_display_name"}
     return {}
+
+
+def _clean_source_settings(user_input: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        CONF_WAKE_ZONES: list(user_input.get(CONF_WAKE_ZONES) or []),
+    }
+    display = str(user_input.get(CONF_DISPLAY_NAME) or "").strip()
+    if display:
+        out[CONF_DISPLAY_NAME] = display
+    backing = str(user_input.get(CONF_BACKING_PLAYER) or "").strip()
+    if backing:
+        out[CONF_BACKING_PLAYER] = backing
+    raw_idle = user_input.get(CONF_IDLE_TIMEOUT_S)
+    if raw_idle is not None and raw_idle != "":
+        out[CONF_IDLE_TIMEOUT_S] = float(raw_idle)
+    power_sensor = str(user_input.get(CONF_POWER_SENSOR) or "").strip()
+    if power_sensor:
+        out[CONF_POWER_SENSOR] = power_sensor
+    return out
 
 
 def _validate_power(user_input: dict[str, Any]) -> dict[str, str]:
@@ -255,73 +439,202 @@ def _validate_power(user_input: dict[str, Any]) -> dict[str, str]:
 
 
 class WholeHomeAudioConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
-    """Multi-step UI config flow for adding a shared audio stream."""
+    """Amp-first UI config flow for adding a multi-zone audio hub."""
 
     VERSION = 1
 
     def __init__(self) -> None:
         self._data: dict[str, Any] = {}
+        self._editing_source: str = ""
+        self._pending_source_cfg: dict[str, Any] = {}
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
-        errors: dict[str, str] = {}
         if user_input is not None:
-            name = str(user_input.get(CONF_STREAM_NAME, "")).strip()
-            if not name:
-                errors["base"] = "empty_name"
+            amp = str(user_input.get(CONF_AMP_INTEGRATION) or "").strip()
+            custom_name = str(user_input.get(CONF_HUB_NAME) or "").strip()
+            if custom_name:
+                hub_name = custom_name
+            elif amp:
+                hub_name = amp.replace("_", " ").title()
             else:
-                await self.async_set_unique_id(name.lower())
-                self._abort_if_unique_id_configured()
-                self._data = {CONF_STREAM_NAME: name}
-                amp = user_input.get(CONF_AMP_INTEGRATION)
-                if amp:
-                    self._data[CONF_AMP_INTEGRATION] = str(amp)
-                    self._data[CONF_ZONE_ENTITIES] = _zones_for_integration(self.hass, str(amp))
-                return await self.async_step_stream()
+                hub_name = INTEGRATION_NAME
+
+            await self.async_set_unique_id(hub_name.lower())
+            self._abort_if_unique_id_configured()
+
+            self._data = {
+                CONF_HUB_NAME: hub_name,
+                CONF_SOURCE_CONFIGS: {},
+            }
+            if amp:
+                zones = _zones_for_integration(self.hass, amp)
+                self._data[CONF_AMP_INTEGRATION] = amp
+                self._data[CONF_ZONE_ENTITIES] = zones
+                self._data[CONF_SOURCES] = _sources_for_zones(self.hass, zones)
+                return await self.async_step_setup()
+            return await self.async_step_zones()
+
         return self.async_show_form(
             step_id="user",
             data_schema=_user_schema(self.hass, user_input or {}),
-            errors=errors,
         )
 
-    async def async_step_stream(
+    async def async_step_zones(
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
-            errors = _validate_stream(user_input)
-            if not errors:
-                self._data.update(user_input)
-                if user_input.get(CONF_POWER_SENSOR):
-                    return await self.async_step_power()
-                return self.async_create_entry(title=self._data[CONF_STREAM_NAME], data=self._data)
-            defaults = {**self._data, **user_input}
-        else:
-            defaults = dict(self._data)
-        sources = _sources_for_zones(self.hass, list(defaults.get(CONF_ZONE_ENTITIES, [])))
+            zones = list(user_input.get(CONF_ZONE_ENTITIES) or [])
+            if not zones:
+                errors["base"] = "no_zones"
+            else:
+                self._data[CONF_ZONE_ENTITIES] = zones
+                self._data[CONF_SOURCES] = _sources_for_zones(self.hass, zones)
+                return await self.async_step_setup()
         return self.async_show_form(
-            step_id="stream",
-            data_schema=_stream_schema(defaults, sources),
+            step_id="zones",
+            data_schema=_zones_schema(user_input or self._data),
             errors=errors,
         )
 
-    async def async_step_power(
+    async def async_step_setup(
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
         errors: dict[str, str] = {}
+        defaults = {**self._data, **(user_input or {})}
+        current_zones = list(defaults.get(CONF_ZONE_ENTITIES, []))
+        source_options = _merge_source_options(
+            _sources_for_zones(self.hass, current_zones),
+            list(self._data.get(CONF_SOURCES, [])),
+        )
+        if user_input is not None:
+            errors, cleaned_sources = _extract_and_validate_setup(
+                user_input, CONF_SOURCES in user_input
+            )
+            if not errors:
+                self._data[CONF_ZONE_ENTITIES] = list(user_input[CONF_ZONE_ENTITIES])
+                self._data[CONF_SOURCES] = cleaned_sources
+                self._data[CONF_IDLE_TIMEOUT_S] = float(
+                    user_input.get(CONF_IDLE_TIMEOUT_S, DEFAULT_IDLE_TIMEOUT_S)
+                )
+                self._data[CONF_STARTUP_VOLUME] = float(
+                    user_input.get(CONF_STARTUP_VOLUME, DEFAULT_STARTUP_VOLUME)
+                )
+                self._data[CONF_MAX_VOLUME] = float(
+                    user_input.get(CONF_MAX_VOLUME, DEFAULT_MAX_VOLUME)
+                )
+                self._data[CONF_VOLUME_MODE] = str(
+                    user_input.get(CONF_VOLUME_MODE, DEFAULT_VOLUME_MODE)
+                )
+                self._data[CONF_CREATE_JOIN_SWITCHES] = bool(
+                    user_input.get(
+                        CONF_CREATE_JOIN_SWITCHES, DEFAULT_CREATE_JOIN_SWITCHES
+                    )
+                )
+                return await self.async_step_sources_menu()
+
+        return self.async_show_form(
+            step_id="setup",
+            data_schema=_setup_schema(defaults, source_options),
+            errors=errors,
+        )
+
+    async def async_step_sources_menu(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        summary = _source_summary(
+            list(self._data.get(CONF_SOURCES, [])),
+            self._data.get(CONF_SOURCE_CONFIGS) or {},
+        )
+        return self.async_show_menu(
+            step_id="sources_menu",
+            menu_options=["finish", "configure_source"],
+            description_placeholders={"sources": summary},
+        )
+
+    async def async_step_finish(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        return self.async_create_entry(
+            title=self._data[CONF_HUB_NAME],
+            data=self._data,
+        )
+
+    async def async_step_configure_source(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        sources = list(self._data.get(CONF_SOURCES, []))
+        if len(sources) == 1 and user_input is None:
+            self._editing_source = sources[0]
+            return await self.async_step_source_settings()
+        if user_input is not None:
+            self._editing_source = str(user_input[CONF_SOURCE_NAME])
+            return await self.async_step_source_settings()
+        return self.async_show_form(
+            step_id="configure_source",
+            data_schema=_select_source_schema(
+                sources, self._data.get(CONF_SOURCE_CONFIGS) or {}
+            ),
+        )
+
+    async def async_step_source_settings(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        errors: dict[str, str] = {}
+        zones = list(self._data.get(CONF_ZONE_ENTITIES, []))
+        sources = list(self._data.get(CONF_SOURCES, []))
+        source_configs: dict[str, dict[str, Any]] = self._data.setdefault(
+            CONF_SOURCE_CONFIGS, {}
+        )
+        existing_cfg = source_configs.get(self._editing_source) or {}
+
+        if user_input is not None:
+            errors = _validate_source_settings(
+                self._editing_source, user_input, zones, sources, source_configs
+            )
+            if not errors:
+                self._pending_source_cfg = _clean_source_settings(user_input)
+                if self._pending_source_cfg.get(CONF_POWER_SENSOR):
+                    return await self.async_step_source_power()
+                source_configs[self._editing_source] = self._pending_source_cfg
+                return await self.async_step_sources_menu()
+            defaults = user_input
+        else:
+            defaults = existing_cfg
+
+        return self.async_show_form(
+            step_id="source_settings",
+            data_schema=_source_settings_schema(defaults, zones),
+            errors=errors,
+            description_placeholders={"source": self._editing_source},
+        )
+
+    async def async_step_source_power(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        errors: dict[str, str] = {}
+        source_configs: dict[str, dict[str, Any]] = self._data.setdefault(
+            CONF_SOURCE_CONFIGS, {}
+        )
+        existing_cfg = source_configs.get(self._editing_source) or {}
+
         if user_input is not None:
             errors = _validate_power(user_input)
             if not errors:
-                self._data.update(user_input)
-                return self.async_create_entry(title=self._data[CONF_STREAM_NAME], data=self._data)
-            defaults = {**self._data, **user_input}
+                self._pending_source_cfg.update(user_input)
+                source_configs[self._editing_source] = self._pending_source_cfg
+                return await self.async_step_sources_menu()
+            defaults = user_input
         else:
-            defaults = self._data
+            defaults = existing_cfg
+
         return self.async_show_form(
-            step_id="power",
+            step_id="source_power",
             data_schema=_power_schema(defaults),
             errors=errors,
+            description_placeholders={"source": self._editing_source},
         )
 
     @staticmethod
@@ -332,48 +645,161 @@ class WholeHomeAudioConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 
 class WholeHomeAudioOptionsFlow(config_entries.OptionsFlow):
-    """UI options flow for editing an existing audio stream."""
+    """UI options flow for editing hub settings or individual sources."""
 
     def __init__(self) -> None:
-        self._pending: dict[str, Any] = {}
+        self._editing_source: str = ""
+        self._pending_source_cfg: dict[str, Any] = {}
+
+    def _current_cfg(self) -> dict[str, Any]:
+        return copy.deepcopy(dict(self.config_entry.options or self.config_entry.data))
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
-        errors: dict[str, str] = {}
-        existing = self.config_entry.options or self.config_entry.data
-        if user_input is not None:
-            errors = _validate_stream(user_input)
-            if not errors:
-                self._pending = dict(user_input)
-                if user_input.get(CONF_POWER_SENSOR):
-                    return await self.async_step_power()
-                return self.async_create_entry(title="", data=self._pending)
-            defaults = user_input
-        else:
-            defaults = dict(existing)
-        sources = _sources_for_zones(self.hass, list(defaults.get(CONF_ZONE_ENTITIES, [])))
-        return self.async_show_form(
+        cfg = self._current_cfg()
+        sources = list(cfg.get(CONF_SOURCES, []))
+        menu_options = (
+            ["amp_settings", "configure_source"] if sources else ["amp_settings"]
+        )
+        return self.async_show_menu(
             step_id="init",
-            data_schema=_stream_schema(defaults, sources),
-            errors=errors,
+            menu_options=menu_options,
         )
 
-    async def async_step_power(
+    async def async_step_amp_settings(
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
         errors: dict[str, str] = {}
-        existing = self.config_entry.options or self.config_entry.data
+        existing = self._current_cfg()
+        defaults = {**existing, **(user_input or {})}
+        current_zones = list(defaults.get(CONF_ZONE_ENTITIES, []))
+        source_options = _merge_source_options(
+            _sources_for_zones(self.hass, current_zones),
+            list(existing.get(CONF_SOURCES, [])),
+        )
+
+        if user_input is not None:
+            errors, cleaned_sources = _extract_and_validate_setup(
+                user_input, CONF_SOURCES in user_input
+            )
+            if not errors:
+                new_zones = list(user_input[CONF_ZONE_ENTITIES])
+                new_zone_set = set(new_zones)
+                existing[CONF_ZONE_ENTITIES] = new_zones
+                existing[CONF_SOURCES] = cleaned_sources
+                existing[CONF_IDLE_TIMEOUT_S] = float(
+                    user_input.get(CONF_IDLE_TIMEOUT_S, DEFAULT_IDLE_TIMEOUT_S)
+                )
+                existing[CONF_STARTUP_VOLUME] = float(
+                    user_input.get(CONF_STARTUP_VOLUME, DEFAULT_STARTUP_VOLUME)
+                )
+                existing[CONF_MAX_VOLUME] = float(
+                    user_input.get(CONF_MAX_VOLUME, DEFAULT_MAX_VOLUME)
+                )
+                existing[CONF_VOLUME_MODE] = str(
+                    user_input.get(CONF_VOLUME_MODE, DEFAULT_VOLUME_MODE)
+                )
+                existing[CONF_CREATE_JOIN_SWITCHES] = bool(
+                    user_input.get(
+                        CONF_CREATE_JOIN_SWITCHES, DEFAULT_CREATE_JOIN_SWITCHES
+                    )
+                )
+                old_sc: dict[str, dict[str, Any]] = existing.get(CONF_SOURCE_CONFIGS) or {}
+                pruned_sc: dict[str, dict[str, Any]] = {}
+                for src in cleaned_sources:
+                    if src in old_sc:
+                        sc = dict(old_sc[src])
+                        if CONF_WAKE_ZONES in sc:
+                            sc[CONF_WAKE_ZONES] = [
+                                z for z in sc[CONF_WAKE_ZONES] if z in new_zone_set
+                            ]
+                        if sc.get(CONF_BACKING_PLAYER) in new_zone_set:
+                            sc.pop(CONF_BACKING_PLAYER, None)
+                        pruned_sc[src] = sc
+                existing[CONF_SOURCE_CONFIGS] = pruned_sc
+                return self.async_create_entry(title="", data=existing)
+
+        return self.async_show_form(
+            step_id="amp_settings",
+            data_schema=_setup_schema(defaults, source_options),
+            errors=errors,
+        )
+
+    async def async_step_configure_source(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        cfg = self._current_cfg()
+        sources = list(cfg.get(CONF_SOURCES, []))
+        if len(sources) == 1 and user_input is None:
+            self._editing_source = sources[0]
+            return await self.async_step_source_settings()
+        if user_input is not None:
+            self._editing_source = str(user_input[CONF_SOURCE_NAME])
+            return await self.async_step_source_settings()
+        return self.async_show_form(
+            step_id="configure_source",
+            data_schema=_select_source_schema(
+                sources, cfg.get(CONF_SOURCE_CONFIGS) or {}
+            ),
+        )
+
+    async def async_step_source_settings(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        errors: dict[str, str] = {}
+        cfg = self._current_cfg()
+        zones = list(cfg.get(CONF_ZONE_ENTITIES, []))
+        sources = list(cfg.get(CONF_SOURCES, []))
+        source_configs: dict[str, dict[str, Any]] = cfg.setdefault(
+            CONF_SOURCE_CONFIGS, {}
+        )
+        existing_cfg = source_configs.get(self._editing_source) or {}
+
+        if user_input is not None:
+            errors = _validate_source_settings(
+                self._editing_source, user_input, zones, sources, source_configs
+            )
+            if not errors:
+                self._pending_source_cfg = _clean_source_settings(user_input)
+                if self._pending_source_cfg.get(CONF_POWER_SENSOR):
+                    return await self.async_step_source_power()
+                source_configs[self._editing_source] = self._pending_source_cfg
+                return self.async_create_entry(title="", data=cfg)
+            defaults = user_input
+        else:
+            defaults = existing_cfg
+
+        return self.async_show_form(
+            step_id="source_settings",
+            data_schema=_source_settings_schema(defaults, zones),
+            errors=errors,
+            description_placeholders={"source": self._editing_source},
+        )
+
+    async def async_step_source_power(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        errors: dict[str, str] = {}
+        cfg = self._current_cfg()
+        source_configs: dict[str, dict[str, Any]] = cfg.setdefault(
+            CONF_SOURCE_CONFIGS, {}
+        )
+        existing_cfg = source_configs.get(self._editing_source) or {}
+
         if user_input is not None:
             errors = _validate_power(user_input)
             if not errors:
-                self._pending.update(user_input)
-                return self.async_create_entry(title="", data=self._pending)
+                self._pending_source_cfg.update(user_input)
+                source_configs[self._editing_source] = self._pending_source_cfg
+                return self.async_create_entry(title="", data=cfg)
             defaults = user_input
         else:
-            defaults = existing
+            defaults = existing_cfg
+
         return self.async_show_form(
-            step_id="power",
+            step_id="source_power",
             data_schema=_power_schema(defaults),
             errors=errors,
+            description_placeholders={"source": self._editing_source},
         )

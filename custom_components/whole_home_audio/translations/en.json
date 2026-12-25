@@ -2,32 +2,63 @@
   "config": {
     "step": {
       "user": {
-        "title": "Add Audio Stream",
-        "description": "Name the stream and optionally pick an amp integration to pre-fill its zone media players and inputs.",
+        "title": "Select Multi-Zone Amplifier",
+        "description": "Pick your matrix-amp integration to automatically discover its zones and sources, or leave it blank to pick zone media players manually.",
         "data": {
-          "stream_name": "Stream name",
-          "amp_integration": "Amp integration (optional — pre-fills zones and sources)"
+          "amp_integration": "Amp integration (auto-fills zones and sources)",
+          "hub_name": "System name (optional — defaults to amp name)"
         }
       },
-      "stream": {
-        "title": "Stream Settings",
-        "description": "Choose which zones belong to this stream and which input/source they should switch to.",
+      "zones": {
+        "title": "Select Amp Zones",
+        "description": "Select the room/zone media players belonging to your multi-zone amplifier.",
+        "data": {
+          "zone_entities": "Amp zone media players"
+        }
+      },
+      "setup": {
+        "title": "Zones, Sources & Shared Settings",
+        "description": "Confirm which rooms and amp inputs to expose, plus shared volume and auto-sleep defaults.",
         "data": {
           "zone_entities": "Amp zone media players",
-          "source_name": "Amp input / source name",
-          "backing_player": "Backing media player (optional, e.g. AirPlay/Cast)",
-          "wake_zones": "Auto-wake zones when playback starts (optional)",
-          "idle_timeout_s": "Auto-sleep delay in seconds (0 = immediate)",
+          "sources": "Amp inputs / sources to include",
+          "sources_text": "Amp inputs / sources (comma-separated)",
+          "idle_timeout_s": "Default auto-sleep delay in seconds (0 = immediate)",
           "startup_volume": "Default wake volume (0.0–1.0)",
           "max_volume": "Maximum allowed volume cap (0.05–1.0)",
           "volume_mode": "Volume behavior across joined rooms",
-          "create_join_switches": "Create per-zone join switches",
+          "create_join_switches": "Create per-zone join switches"
+        }
+      },
+      "sources_menu": {
+        "title": "Optional Per-Source Settings",
+        "description": "Enabled sources: {sources}\n\nYour sources are ready to use now. You can attach a backing media player (AirPlay/Cast), auto-wake zones, custom display name, or turntable power sensor to any source—or finish setup and configure them later.",
+        "menu_options": {
+          "finish": "Finish setup",
+          "configure_source": "Configure a source (backing player, auto-wake, power sensor)"
+        }
+      },
+      "configure_source": {
+        "title": "Choose a Source to Configure",
+        "description": "Select an amp input to attach a backing player, auto-wake rooms, display name, or power sensor.",
+        "data": {
+          "source_name": "Amp source"
+        }
+      },
+      "source_settings": {
+        "title": "Configure Source",
+        "description": "Configuring **{source}**. All fields below are optional—leave Display name blank to keep \"{source}\", and leave Auto-sleep delay blank to use the hub default.",
+        "data": {
+          "display_name": "Display name override (optional)",
+          "backing_player": "Backing media player (optional, e.g. AirPlay/Cast)",
+          "wake_zones": "Auto-wake zones when playback starts (optional)",
+          "idle_timeout_s": "Auto-sleep delay override in seconds (optional)",
           "power_sensor": "Power sensor for auto on/off (optional, e.g. turntable plug)"
         }
       },
-      "power": {
+      "source_power": {
         "title": "Power Sensor Thresholds",
-        "description": "Configure sustained wattage thresholds for automatic ON/OFF (e.g. a turntable smart plug).",
+        "description": "Configure sustained wattage thresholds for **{source}** (e.g. a turntable smart plug).",
         "data": {
           "power_on_watts": "Power ON threshold (W)",
           "power_off_watts": "Power OFF threshold (W)",
@@ -37,36 +68,60 @@
       }
     },
     "error": {
-      "empty_name": "Enter a stream name.",
       "no_zones": "Select at least one zone media player.",
+      "no_sources": "Select or enter at least one amp source.",
       "backing_in_zones": "The backing media player cannot also be one of the amp zones.",
       "invalid_wake_zones": "Auto-wake zones must be a subset of the selected amp zones.",
+      "duplicate_display_name": "Another enabled source already uses that display name.",
       "invalid_power_thresholds": "Power OFF threshold must be lower than Power ON threshold."
     },
     "abort": {
-      "already_configured": "A stream with this name is already configured."
+      "already_configured": "A Whole Home Audio hub with this name is already configured."
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "Stream Options",
+        "title": "Whole Home Audio Options",
+        "description": "Edit your amp zones, active sources, and shared volume defaults, or configure backing players, auto-wake rooms, and power sensors per source.",
+        "menu_options": {
+          "amp_settings": "Amp zones, sources & shared settings",
+          "configure_source": "Configure a source (backing player, auto-wake, power sensor)"
+        }
+      },
+      "amp_settings": {
+        "title": "Amp Zones, Sources & Shared Settings",
         "data": {
           "zone_entities": "Amp zone media players",
-          "source_name": "Amp input / source name",
-          "backing_player": "Backing media player (optional)",
-          "wake_zones": "Auto-wake zones when playback starts (optional)",
-          "idle_timeout_s": "Auto-sleep delay in seconds (0 = immediate)",
+          "sources": "Amp inputs / sources to include",
+          "sources_text": "Amp inputs / sources (comma-separated)",
+          "idle_timeout_s": "Default auto-sleep delay in seconds (0 = immediate)",
           "startup_volume": "Default wake volume (0.0–1.0)",
           "max_volume": "Maximum allowed volume cap (0.05–1.0)",
           "volume_mode": "Volume behavior across joined rooms",
-          "create_join_switches": "Create per-zone join switches",
-          "power_sensor": "Power sensor for auto on/off (optional)"
+          "create_join_switches": "Create per-zone join switches"
         }
       },
-      "power": {
+      "configure_source": {
+        "title": "Choose a Source to Configure",
+        "data": {
+          "source_name": "Amp source"
+        }
+      },
+      "source_settings": {
+        "title": "Configure Source",
+        "description": "Configuring **{source}**. All fields below are optional—leave Display name blank to keep \"{source}\", and leave Auto-sleep delay blank to use the hub default.",
+        "data": {
+          "display_name": "Display name override (optional)",
+          "backing_player": "Backing media player (optional, e.g. AirPlay/Cast)",
+          "wake_zones": "Auto-wake zones when playback starts (optional)",
+          "idle_timeout_s": "Auto-sleep delay override in seconds (optional)",
+          "power_sensor": "Power sensor for auto on/off (optional, e.g. turntable plug)"
+        }
+      },
+      "source_power": {
         "title": "Power Sensor Thresholds",
-        "description": "Configure sustained wattage thresholds for automatic ON/OFF.",
+        "description": "Configure sustained wattage thresholds for **{source}**.",
         "data": {
           "power_on_watts": "Power ON threshold (W)",
           "power_off_watts": "Power OFF threshold (W)",
@@ -77,8 +132,10 @@
     },
     "error": {
       "no_zones": "Select at least one zone media player.",
+      "no_sources": "Select or enter at least one amp source.",
       "backing_in_zones": "The backing media player cannot also be one of the amp zones.",
       "invalid_wake_zones": "Auto-wake zones must be a subset of the selected amp zones.",
+      "duplicate_display_name": "Another enabled source already uses that display name.",
       "invalid_power_thresholds": "Power OFF threshold must be lower than Power ON threshold."
     }
   }

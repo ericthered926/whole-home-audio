@@ -1,4 +1,4 @@
-"""Grouped stream media_player entity for Whole Home Audio."""
+"""Grouped source media_player entities for Whole Home Audio."""
 from __future__ import annotations
 
 from typing import Any
@@ -13,8 +13,13 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN, INTEGRATION_NAME
-from .coordinator import StreamCoordinator
+from .const import (
+    INTEGRATION_NAME,
+    hub_device_identifier,
+    source_device_identifier,
+    stream_unique_id,
+)
+from .coordinator import AudioHub, StreamCoordinator
 
 _BASE_FEATURES = (
     MediaPlayerEntityFeature.GROUPING
@@ -38,8 +43,10 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    coordinator: StreamCoordinator = entry.runtime_data
-    async_add_entities([StreamMediaPlayer(entry, coordinator)])
+    hub: AudioHub = entry.runtime_data
+    async_add_entities(
+        [StreamMediaPlayer(entry, coord) for coord in hub.all_streams()]
+    )
 
 
 class StreamMediaPlayer(MediaPlayerEntity):
@@ -51,15 +58,17 @@ class StreamMediaPlayer(MediaPlayerEntity):
     def __init__(self, entry: ConfigEntry, coordinator: StreamCoordinator) -> None:
         self._entry = entry
         self._coordinator = coordinator
-        self._attr_unique_id = f"{entry.entry_id}_stream"
-        # None uses the device name as the primary entity name (media_player.airplay,
-        # not media_player.airplay_airplay).
+        source_name = coordinator.settings.source_name
+        self._attr_unique_id = stream_unique_id(entry.entry_id, source_name)
+        # None uses the source device name as the primary entity name
+        # (media_player.airplay, not media_player.airplay_airplay).
         self._attr_name = None
         self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, entry.entry_id)},
+            identifiers={source_device_identifier(entry.entry_id, source_name)},
+            via_device=hub_device_identifier(entry.entry_id),
             name=coordinator.settings.stream_name,
             manufacturer=INTEGRATION_NAME,
-            model="Shared Audio Stream",
+            model="Shared Audio Source",
         )
 
     async def async_added_to_hass(self) -> None:

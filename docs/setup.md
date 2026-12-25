@@ -2,8 +2,8 @@
 
 This guide covers installing **Whole Home Audio** on top of any Home Assistant
 matrix-amp integration (`monoprice`, `monoprice_custom`, `russound_rio`,
-`htd`, `dayton`, etc.) and pairing it with AirPlay, Google Cast, `shairport-sync`,
-or a turntable.
+`htd`, `dayton`, etc.) and pairing its inputs with AirPlay, Google Cast,
+`shairport-sync`, or a turntable.
 
 ## Prerequisites
 
@@ -22,72 +22,82 @@ or a turntable.
 - **Manual install:** copy `custom_components/whole_home_audio/` into
   `/config/custom_components/whole_home_audio/` and restart Home Assistant.
 
-## 2. Add one entry per shared input/source
+## 2. Add your amplifier once
 
 Go to **Settings → Devices & Services → Add Integration → Whole Home Audio**.
-Repeat once for each input you want coordinated (for example: `AirPlay`, `Cast`,
-`Vinyl`).
+One integration entry manages all rooms and inputs on that amplifier.
 
-### Step 1 — Stream name & amp auto-fill
-- **Stream name:** display name for the stream (e.g., `AirPlay`).
-- **Amp integration** *(optional)*: pick your matrix-amp integration domain to
-  automatically pre-fill all of its zone `media_player` entities and populate
-  the input/source dropdown on the next step.
+### Step 1 — Select amplifier
+- **Amp integration** *(recommended)*: pick your matrix-amp integration domain
+  (for example `monoprice`) to automatically discover all of its zone
+  `media_player` entities and all of its inputs from `source_list`. Leave blank
+  to pick zone entities manually.
+- **System name** *(optional)*: display name for the hub entry (defaults to your
+  amp integration's name, e.g. `Monoprice`).
 
-### Step 2 — Stream settings
-- **Amp zone media players:** keep all zones or uncheck rooms that should not
-  appear under this stream.
-- **Amp input / source name:** select the matching input from the dropdown (or
-  enter the exact source name exposed by your zone `media_player`s).
-- **Backing media player** *(optional)*: select the real streamer feeding this
-  input (e.g., an AirPlay or Cast `media_player`). Leave blank for analog
-  sources like a turntable.
-- **Auto-wake zones** *(optional)*: subset of the amp zones above to power on
-  automatically when the backing player enters `playing` (or when `turn_on` is
-  called on the stream). Leave empty to join rooms manually only.
-- **Auto-sleep delay:** seconds after playback pauses/stops before powering off
-  only the zones still on this stream's input (`900` = 15 minutes; `0` =
-  immediate).
+### Step 2 — Zones, sources & shared defaults
+- **Amp zone media players:** pre-filled from your amp; uncheck any unused amp
+  channels.
+- **Amp inputs / sources to include:** pre-filled with every source discovered
+  from your amp's `source_list`; uncheck any unused inputs.
+- **Default auto-sleep delay:** seconds after backing-player playback pauses or
+  stops before powering off only zones still on that source (`900` = 15 minutes;
+  `0` = immediate).
 - **Default wake volume (`0.0–1.0`):** fallback volume when waking a room that
   does not yet have a remembered level. Once a room has been played, its last
-  non-zero volume is restored automatically on future wakes.
+  non-zero volume is restored automatically across wakes and source changes.
 - **Maximum allowed volume cap (`0.05–1.0`):** optional safety ceiling applied
-  to wakes and coordinated volume adjustments (e.g., `0.75`).
+  to wakes and coordinated volume adjustments (e.g. `0.75`).
 - **Volume behavior (`volume_mode`):**
   - **Relative** *(default)*: shifts all joined rooms by the same delta,
     preserving per-room balance.
   - **Sync**: flattens all joined rooms to the same volume level.
   - **Independent**: disables coordinated volume changes so each room is
-    controlled individually (hides the stream's master volume slider).
-- **Create per-zone join switches:** creates one `switch` per configured zone
-  for single-tap joining/leaving.
-- **Power sensor** *(optional)*: pick a wattage `sensor` (e.g., a
-  power-monitoring smart plug on a turntable) to open Step 3.
+    controlled individually (hides each source's master volume slider).
+- **Create per-zone join switches:** creates one `switch` per room on each
+  enabled source for single-tap joining/leaving.
 
-### Step 3 — Power sensor thresholds *(only shown if a power sensor is selected)*
-- **Power ON threshold (W)** / **sustained delay (s):** wakes `wake_zones` once
-  draw stays at or above the ON threshold for the delay (default `5W` / `10s`).
-- **Power OFF threshold (W)** / **sustained delay (s):** powers off zones still
-  on this stream's input once draw stays at or below the OFF threshold for the
-  delay (default `1W` / `60s`). Must be lower than the ON threshold.
+### Step 3 — Optional per-source settings
+All selected sources are ready immediately—click **Finish setup**, or choose
+**Configure a source** to attach optional extras to specific inputs:
+- **Display name override** *(optional)*: friendly name if your amp reports
+  generic labels like `Source 1` (leave blank to keep the amp's source name).
+- **Backing media player** *(optional)*: the real streamer feeding that input
+  (e.g. AirPlay or Cast `media_player`). Leave blank for analog sources like a
+  turntable.
+- **Auto-wake zones** *(optional)*: subset of amp rooms to power on
+  automatically when the backing player enters `playing` (or when `turn_on` is
+  called on the source).
+- **Auto-sleep delay override** *(optional)*: per-source override; leave blank
+  to inherit the hub default.
+- **Power sensor** *(optional)*: pick a wattage `sensor` (e.g. a
+  power-monitoring smart plug on a turntable) to open the threshold step:
+  - **Power ON threshold (W)** / **sustained delay (s):** wakes `wake_zones`
+    once draw stays at or above the ON threshold for the delay (`5W` / `10s`).
+  - **Power OFF threshold (W)** / **sustained delay (s):** powers off zones
+    still on this source once draw stays at or below the OFF threshold for the
+    delay (`1W` / `60s`). Must be lower than the ON threshold.
 
-Edit any setting later via **Settings → Devices & Services → Whole Home Audio →
-Configure**.
+Edit hub settings or individual sources anytime via **Settings → Devices &
+Services → Whole Home Audio → Configure**. Removing a source or zone
+automatically cleans up its obsolete entities and devices on reload.
 
 ## 3. Entities & services created
 
-For each stream entry (e.g., `AirPlay`), Home Assistant creates:
-- `media_player.<stream>` — proxies playback state, metadata, and transport
-  controls from the backing player; supports `media_player.join` / `unjoin` and
-  coordinated volume.
-- `switch.<stream>_<zone>` — one per configured zone (when enabled); turning ON
-  powers on the room and switches its input, turning OFF powers it off if it is
-  still on that stream. Switching a room to another stream automatically moves
-  it between groups.
-- `button.<stream>_all_zones_off` — powers off every amp zone configured on the
-  entry.
-- `whole_home_audio.unjoin` service — removes specific `zones` from a target
-  stream entity in scripts/automations.
+For one amplifier hub entry (e.g. `Monoprice` with `AirPlay` and `Vinyl`), Home
+Assistant creates:
+- **Hub device (`Monoprice`):**
+  - `button.monoprice_all_zones_off` — powers off every configured amp zone.
+- **One child device per enabled source (e.g. `AirPlay`, `Vinyl`):**
+  - `media_player.<source>` — proxies playback state, metadata, and transport
+    controls from its backing player; supports `media_player.join` / `unjoin`
+    and coordinated volume.
+  - `switch.<source>_<zone>` — one per configured room (when enabled); turning
+    ON powers on the room and switches its input, turning OFF powers it off if
+    it is still on that source. Turning ON another source's switch for the same
+    room automatically moves it between groups.
+- **`whole_home_audio.unjoin` service** — removes specific `zones` from a target
+  source `media_player` entity in scripts/automations.
 
 ## 4. Dashboard & HomeKit / Google Home tips
 

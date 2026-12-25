@@ -14,8 +14,17 @@ if "whole_home_audio" not in sys.modules:
     _pkg.__path__ = [str(_PKG_DIR)]  # type: ignore[attr-defined]
     sys.modules["whole_home_audio"] = _pkg
 
+from whole_home_audio.const import (  # noqa: E402
+    all_zones_off_unique_id,
+    hub_device_identifier,
+    join_switch_unique_id,
+    source_device_identifier,
+    stream_unique_id,
+)
 from whole_home_audio.coordinator import (  # noqa: E402
+    AudioHub,
     EntitySnapshot,
+    HubSettings,
     StreamCoordinator,
     StreamSettings,
 )
@@ -588,3 +597,128 @@ async def test_shutdown_cancels_active_timers_and_listener_unsubscribe():
     await coord.shutdown()
     await asyncio.sleep(0.08)
     assert ha.get_state("media_player.kitchen").state == "on"
+
+
+async def test_audio_hub_multi_source_switching_and_shared_volume_memory():
+    ha = FakeHaAdapter()
+    for zone in ZONES:
+        ha.set_state(zone, "off")
+
+    hub = AudioHub(
+        HubSettings(
+            hub_name="Monoprice",
+            zone_entities=ZONES,
+            streams=(
+                _settings(stream_name="AirPlay", source_name="Source 1"),
+                _settings(
+                    stream_name="Vinyl",
+                    source_name="Source 2",
+                    backing_player="",
+                    wake_zones=("media_player.kitchen",),
+                ),
+            ),
+        ),
+        ha,
+    )
+    airplay = hub.get_stream("Source 1")
+    vinyl = hub.get_stream("Source 2")
+    assert airplay is not None and vinyl is not None
+
+    airplay_notifies = 0
+    vinyl_notifies = 0
+    airplay.add_listener(lambda: None)
+
+    def _inc_airplay() -> None:
+        nonlocal airplay_notifies
+        airplay_notifies += 1
+
+    def _inc_vinyl() -> None:
+        nonlocal vinyl_notifies
+        vinyl_notifies += 1
+
+    airplay.add_listener(_inc_airplay)
+    vinyl.add_listener(_inc_vinyl)
+
+    # Join Kitchen to AirPlay, adjust its volume to 0.48, and record via hub.
+    await airplay.join_zones(["media_player.kitchen"])
+    assert airplay.is_zone_joined("media_player.kitchen")
+    assert not vinyl.is_zone_joined("media_player.kitchen")
+
+    ha.set_state("media_player.kitchen", "on", source="Source 1", volume_level=0.48)
+    hub.on_zone_change("media_player.kitchen")
+    assert airplay_notifies >= 1 and vinyl_notifies >= 1
+
+    # Turn Kitchen off, then join it to Vinyl -> restores shared remembered 0.48!
+    await airplay.unjoin_zones(["media_player.kitchen"])
+    assert ha.get_state("media_player.kitchen").state == "off"
+
+    await vinyl.join_zones(["media_player.kitchen"])
+    assert vinyl.is_zone_joined("media_player.kitchen")
+    assert not airplay.is_zone_joined("media_player.kitchen")
+    assert ha.get_state("media_player.kitchen").attributes["volume_level"] == 0.48
+
+    # Switching an already-on room to AirPlay moves it out of Vinyl cleanly.
+    await airplay.join_zones(["media_player.kitchen"])
+    assert airplay.is_zone_joined("media_player.kitchen")
+    assert not vinyl.is_zone_joined("media_player.kitchen")
+    await hub.shutdown()
+
+
+async def test_audio_hub_all_zones_off_and_shared_lock():
+    ha = FakeHaAdapter()
+    ha.set_state("media_player.kitchen", "on", source="Source 1", volume_level=0.4)
+    ha.set_state("media_player.back_porch", "on", source="Source 2", volume_level=0.5)
+    ha.set_state("media_player.master_bedroom", "off")
+
+    hub = AudioHub(
+        HubSettings(
+            hub_name="Monoprice",
+            zone_entities=ZONES,
+            streams=(
+                _settings(
+                    stream_name="AirPlay",
+                    source_name="Source 1",
+                    idle_timeout_s=0.05,
+                    power_on_delay_s=0.02,
+                ),
+                _settings(
+                    stream_name="Vinyl",
+                    source_name="Source 2",
+                    backing_player="",
+                    idle_timeout_s=0.05,
+                    power_on_delay_s=0.02,
+                ),
+            ),
+        ),
+        ha,
+    )
+    airplay = hub.get_stream("Source 1")
+    vinyl = hub.get_stream("Source 2")
+    assert airplay is not None and vinyl is not None
+    # Both streams share the hub lock so serial amp commands never interleave.
+    assert airplay._lock is vinyl._lock
+
+    # Arm an idle timer on AirPlay, then press hub All Zones Off.
+    await airplay.handle_backing_state("playing", "paused")
+    await hub.all_zones_off()
+    for zone in ZONES:
+        assert ha.get_state(zone).state == "off"
+    assert [c[1] for c in ha.calls if c[1] == "turn_off"] == [
+        "turn_off",
+        "turn_off",
+        "turn_off",
+    ]
+    await hub.shutdown()
+
+
+def test_registry_identifier_helpers_are_distinct():
+    eid = "entry123"
+    assert hub_device_identifier(eid) != source_device_identifier(eid, "Source 1")
+    assert source_device_identifier(eid, "Source 1") != source_device_identifier(
+        eid, "Source_1"
+    )
+    assert stream_unique_id(eid, "Source 1") != stream_unique_id(eid, "Source_1")
+    assert join_switch_unique_id(
+        eid, "Source 1", "media_player.kitchen"
+    ) != join_switch_unique_id(eid, "Source 2", "media_player.kitchen")
+    assert all_zones_off_unique_id(eid) != stream_unique_id(eid, "all_zones_off")
