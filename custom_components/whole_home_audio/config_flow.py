@@ -9,7 +9,9 @@ from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er, selector
 
+from .airplay import parse_airplay_host
 from .const import (
+    CONF_AIRPLAY_HOST,
     CONF_AMP_INTEGRATION,
     CONF_BACKING_PLAYER,
     CONF_CREATE_JOIN_SWITCHES,
@@ -110,6 +112,8 @@ def _source_tags(sc: dict[str, Any]) -> list[str]:
     tags: list[str] = []
     if sc.get(CONF_BACKING_PLAYER):
         tags.append(f"backing: {sc[CONF_BACKING_PLAYER]}")
+    if sc.get(CONF_AIRPLAY_HOST):
+        tags.append(f"airplay: {sc[CONF_AIRPLAY_HOST]}")
     if sc.get(CONF_WAKE_ZONES):
         count = len(sc[CONF_WAKE_ZONES])
         tags.append(f"{count} auto-wake")
@@ -307,6 +311,9 @@ def _source_settings_schema(
         "media_player",
         exclude_entities=zone_entities,
     )
+    airplay_key, airplay_sel = _optional_text(
+        CONF_AIRPLAY_HOST, current_cfg.get(CONF_AIRPLAY_HOST)
+    )
     power_key, power_sel = _optional_entity(
         CONF_POWER_SENSOR,
         current_cfg.get(CONF_POWER_SENSOR),
@@ -328,6 +335,7 @@ def _source_settings_schema(
         {
             display_key: display_sel,
             backing_key: backing_sel,
+            airplay_key: airplay_sel,
             vol.Optional(
                 CONF_WAKE_ZONES, default=wake_default
             ): selector.EntitySelector(selector.EntitySelectorConfig(**wake_cfg_kwargs)),
@@ -396,6 +404,12 @@ def _validate_source_settings(
     backing = user_input.get(CONF_BACKING_PLAYER)
     if backing and backing in zones:
         return {"base": "backing_in_zones"}
+    airplay_host = str(user_input.get(CONF_AIRPLAY_HOST) or "").strip()
+    if airplay_host:
+        try:
+            parse_airplay_host(airplay_host)
+        except ValueError:
+            return {"base": "invalid_airplay_host"}
     wake = set(user_input.get(CONF_WAKE_ZONES) or [])
     if not wake.issubset(zones):
         return {"base": "invalid_wake_zones"}
@@ -421,6 +435,9 @@ def _clean_source_settings(user_input: dict[str, Any]) -> dict[str, Any]:
     backing = str(user_input.get(CONF_BACKING_PLAYER) or "").strip()
     if backing:
         out[CONF_BACKING_PLAYER] = backing
+    airplay_host = str(user_input.get(CONF_AIRPLAY_HOST) or "").strip()
+    if airplay_host:
+        out[CONF_AIRPLAY_HOST] = airplay_host
     raw_idle = user_input.get(CONF_IDLE_TIMEOUT_S)
     if raw_idle is not None and raw_idle != "":
         out[CONF_IDLE_TIMEOUT_S] = float(raw_idle)

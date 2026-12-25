@@ -23,6 +23,10 @@ around their shared inputs/sources — no Mosquitto broker or custom serial daem
   optional upper ceiling (`0.05–1.0`).
 - **Per-zone join switches** (optional): one tap to join or leave a room on any source.
 - **Single hub-level All Zones Off button** & **`whole_home_audio.unjoin` service**.
+- **AirPlay 2 / AirPort Express auto-wake & auto-sleep**: optional `airplay_host` polls an
+  AirPlay 2 receiver's local RTSP `/info` `statusFlags` (`0x800`), enabling automatic
+  room wake/sleep and `playing` state for AirPort Express 2nd Gen (firmware 7.8+) even
+  when HA's `apple_tv` integration reports `idle`.
 - **Optional power-sensor auto on/off**: sustained wattage thresholds for turntables
   (only shown when a power sensor is selected on a source).
 

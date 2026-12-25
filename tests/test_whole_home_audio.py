@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+import plistlib
 import sys
 import types
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 # Load the pure-Python modules without executing HA-dependent __init__.py.
 _PKG_DIR = Path(__file__).resolve().parent.parent / "custom_components" / "whole_home_audio"
@@ -14,6 +17,10 @@ if "whole_home_audio" not in sys.modules:
     _pkg.__path__ = [str(_PKG_DIR)]  # type: ignore[attr-defined]
     sys.modules["whole_home_audio"] = _pkg
 
+from whole_home_audio.airplay import (  # noqa: E402
+    parse_airplay_host,
+    probe_airplay_active,
+)
 from whole_home_audio.const import (  # noqa: E402
     all_zones_off_unique_id,
     hub_device_identifier,
@@ -722,3 +729,141 @@ def test_registry_identifier_helpers_are_distinct():
         eid, "Source 1", "media_player.kitchen"
     ) != join_switch_unique_id(eid, "Source 2", "media_player.kitchen")
     assert all_zones_off_unique_id(eid) != stream_unique_id(eid, "all_zones_off")
+
+
+def test_parse_airplay_host_variants():
+    assert parse_airplay_host("192.0.2.50") == ("192.0.2.50", 7000)
+    assert parse_airplay_host("192.0.2.50:7001") == ("192.0.2.50", 7001)
+    assert parse_airplay_host("http://airport.local:7000/info") == ("airport.local", 7000)
+    assert parse_airplay_host("rtsp://airport.local/info") == ("airport.local", 7000)
+    assert parse_airplay_host("[fe80::1]:7000") == ("fe80::1", 7000)
+    for bad in ("", "   ", "host:99999", "host:0", "host:abc", "bad host", "[fe80::1"):
+        with pytest.raises(ValueError):
+            parse_airplay_host(bad)
+
+
+async def test_probe_airplay_active_against_mock_rtsp_server():
+    current_response = {"status": b"RTSP/1.0 200 OK", "flags": 0x4}
+
+    async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            await reader.readuntil(b"\r\n\r\n")
+            if current_response["status"] != b"RTSP/1.0 200 OK":
+                writer.write(current_response["status"] + b"\r\nContent-Length: 0\r\n\r\n")
+            else:
+                body = plistlib.dumps(
+                    {
+                        "model": "AirPort10,115",
+                        "sourceVersion": "366.0",
+                        "statusFlags": current_response["flags"],
+                    },
+                    fmt=plistlib.FMT_BINARY,
+                )
+                hdr = (
+                    b"RTSP/1.0 200 OK\r\n"
+                    b"Content-Type: application/x-apple-binary-plist\r\n"
+                    + f"Content-Length: {len(body)}\r\n\r\n".encode()
+                )
+                writer.write(hdr + body)
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    server = await asyncio.start_server(_handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    async with server:
+        assert await probe_airplay_active("127.0.0.1", port) is False
+        current_response["flags"] = 0x804
+        assert await probe_airplay_active("127.0.0.1", port) is True
+        current_response["status"] = b"RTSP/1.0 403 Forbidden"
+        assert await probe_airplay_active("127.0.0.1", port) is None
+
+    # Closed port returns None cleanly without raising.
+    assert await probe_airplay_active("127.0.0.1", port, timeout=0.5) is None
+
+
+async def test_airplay_monitor_wakes_sleeps_and_tolerates_transient_errors():
+    ha = FakeHaAdapter()
+    ha.set_state("media_player.kitchen", "off")
+    ha.set_state("media_player.back_porch", "off")
+    ha.set_state("media_player.master_bedroom", "on", source="Vinyl", volume_level=0.5)
+
+    readings: list[bool | None] = [
+        False,  # initial baseline (idle)
+        True,   # AirPlay starts -> wakes kitchen & back_porch
+        None,   # transient glitch -> ignored, stays playing
+        None,   # transient glitch -> ignored, stays playing
+        False,  # AirPlay stops -> auto-sleeps only AirPlay zones
+    ]
+    idx = 0
+
+    async def _fake_probe(host: str, port: int) -> bool | None:
+        nonlocal idx
+        val = readings[min(idx, len(readings) - 1)]
+        idx += 1
+        return val
+
+    coord = StreamCoordinator(
+        _settings(
+            backing_player="",
+            airplay_host="192.0.2.50",
+            airplay_poll_s=0.01,
+            idle_timeout_s=0.0,
+        ),
+        ha,
+        airplay_probe=_fake_probe,
+    )
+    coord.start_airplay_monitor()
+
+    # Wait for baseline + active transition.
+    for _ in range(30):
+        if coord.airplay_active is True:
+            break
+        await asyncio.sleep(0.01)
+    assert coord.airplay_active is True
+    assert coord.active_zones() == ["media_player.kitchen", "media_player.back_porch"]
+
+    # Wait through transient errors + stop transition.
+    for _ in range(50):
+        if coord.airplay_active is False and ha.get_state("media_player.kitchen").state == "off":
+            break
+        await asyncio.sleep(0.01)
+    assert coord.airplay_active is False
+    assert ha.get_state("media_player.kitchen").state == "off"
+    assert ha.get_state("media_player.back_porch").state == "off"
+    assert ha.get_state("media_player.master_bedroom").state == "on"
+    await coord.shutdown()
+
+
+async def test_airplay_monitor_consecutive_failures_trigger_idle_sleep():
+    ha = FakeHaAdapter()
+    ha.set_state("media_player.kitchen", "on", source="AirPlay", volume_level=0.4)
+
+    readings: list[bool | None] = [True, None, None, None, None, None]
+    idx = 0
+
+    async def _fake_probe(host: str, port: int) -> bool | None:
+        nonlocal idx
+        val = readings[min(idx, len(readings) - 1)]
+        idx += 1
+        return val
+
+    coord = StreamCoordinator(
+        _settings(
+            backing_player="",
+            airplay_host="192.0.2.50",
+            airplay_poll_s=0.01,
+            idle_timeout_s=0.0,
+        ),
+        ha,
+        airplay_probe=_fake_probe,
+    )
+    coord.start_airplay_monitor()
+    for _ in range(50):
+        if coord.airplay_active is False:
+            break
+        await asyncio.sleep(0.01)
+    assert coord.airplay_active is False
+    assert ha.get_state("media_player.kitchen").state == "off"
+    await coord.shutdown()

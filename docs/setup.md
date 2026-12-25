@@ -63,8 +63,14 @@ All selected sources are ready immediately—click **Finish setup**, or choose
 - **Display name override** *(optional)*: friendly name if your amp reports
   generic labels like `Source 1` (leave blank to keep the amp's source name).
 - **Backing media player** *(optional)*: the real streamer feeding that input
-  (e.g. AirPlay or Cast `media_player`). Leave blank for analog sources like a
-  turntable.
+  (e.g. Chromecast, Apple TV, WiiM, `shairport-sync`). Leave blank for analog
+  sources like a turntable or receivers that don't expose live playback state.
+- **AirPlay 2 host / IP** *(optional)*: IP address or hostname (default port
+  `7000`, e.g. `192.168.1.50`) of an AirPlay 2 receiver such as an **AirPort
+  Express 2nd Gen (firmware 7.8+)**. Whole Home Audio polls its RTSP `/info`
+  `statusFlags` (`0x800`) to detect active AirPlay sessions directly—enabling
+  auto-wake, auto-sleep, and `playing` state even when HA's `apple_tv`
+  integration stays `idle`.
 - **Auto-wake zones** *(optional)*: subset of amp rooms to power on
   automatically when the backing player enters `playing` (or when `turn_on` is
   called on the source).

@@ -86,6 +86,8 @@ class StreamMediaPlayer(MediaPlayerEntity):
         backing = self._backing_state()
         if not active:
             return MediaPlayerState.OFF
+        if self._coordinator.airplay_active is True:
+            return MediaPlayerState.PLAYING
         if backing is not None:
             if backing.state == "playing":
                 return MediaPlayerState.PLAYING
@@ -144,6 +146,8 @@ class StreamMediaPlayer(MediaPlayerEntity):
         return {
             "source_name": self._coordinator.settings.source_name,
             "backing_player": self._coordinator.settings.backing_player or None,
+            "airplay_host": self._coordinator.settings.airplay_host or None,
+            "airplay_active": self._coordinator.airplay_active,
             "joined_count": len(self._coordinator.active_zones()),
             "volume_mode": self._coordinator.settings.volume_mode,
             "max_volume": self._coordinator.settings.max_volume,

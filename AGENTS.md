@@ -4,7 +4,7 @@ Home Assistant **Marketplace** custom integration (`custom_components/whole_home
 
 ## Conventions & invariants
 
-- **Keep core logic HA-free:** `custom_components/whole_home_audio/coordinator.py` and `mixer.py` must not import `homeassistant`. Use the injected `HaAdapter` protocol so unit tests run fast without HA Core (`tests/test_whole_home_audio.py` loads those modules via a stub package to skip `__init__.py`).
+- **Keep core logic HA-free:** `custom_components/whole_home_audio/coordinator.py`, `mixer.py`, and `airplay.py` must not import `homeassistant`. Use the injected `HaAdapter` protocol so unit tests run fast without HA Core (`tests/test_whole_home_audio.py` loads those modules via a stub package to skip `__init__.py`).
 - **Rename-friendly metadata:** keep `DOMAIN` and `INTEGRATION_NAME` centralized in `const.py` with no hardcoded domain strings in logic. Renaming touches: folder `custom_components/<domain>/`, `manifest.json`, `const.py`, `hacs.json`, `strings.json` / `translations/en.json`, and `services.yaml`.
 - **HA 2026.11+ patterns:** use `entry.runtime_data` (not `hass.data`), modern `OptionsFlow` (no manual `__init__` assigning `self.config_entry`), `_attr_name = None` on the primary `media_player` entity (with `_attr_has_entity_name = True`), and keep `strings.json` identical to `translations/en.json`.
 - **Verification limits:** HA Core is not installed locally, so `__init__.py`, `config_flow.py`, `media_player.py`, `switch.py`, and `button.py` are syntax-checked only (`py_compile`), not runtime-tested against HA.

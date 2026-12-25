@@ -51,6 +51,7 @@
         "data": {
           "display_name": "Display name override (optional)",
           "backing_player": "Backing media player (optional, e.g. AirPlay/Cast)",
+          "airplay_host": "AirPlay 2 host / IP (optional — e.g. AirPort Express IP for auto-wake/sleep)",
           "wake_zones": "Auto-wake zones when playback starts (optional)",
           "idle_timeout_s": "Auto-sleep delay override in seconds (optional)",
           "power_sensor": "Power sensor for auto on/off (optional, e.g. turntable plug)"
@@ -71,6 +72,7 @@
       "no_zones": "Select at least one zone media player.",
       "no_sources": "Select or enter at least one amp source.",
       "backing_in_zones": "The backing media player cannot also be one of the amp zones.",
+      "invalid_airplay_host": "Enter a valid hostname or IP address (optional :port, e.g. 192.168.1.50).",
       "invalid_wake_zones": "Auto-wake zones must be a subset of the selected amp zones.",
       "duplicate_display_name": "Another enabled source already uses that display name.",
       "invalid_power_thresholds": "Power OFF threshold must be lower than Power ON threshold."
@@ -114,6 +116,7 @@
         "data": {
           "display_name": "Display name override (optional)",
           "backing_player": "Backing media player (optional, e.g. AirPlay/Cast)",
+          "airplay_host": "AirPlay 2 host / IP (optional — e.g. AirPort Express IP for auto-wake/sleep)",
           "wake_zones": "Auto-wake zones when playback starts (optional)",
           "idle_timeout_s": "Auto-sleep delay override in seconds (optional)",
           "power_sensor": "Power sensor for auto on/off (optional, e.g. turntable plug)"
@@ -134,6 +137,7 @@
       "no_zones": "Select at least one zone media player.",
       "no_sources": "Select or enter at least one amp source.",
       "backing_in_zones": "The backing media player cannot also be one of the amp zones.",
+      "invalid_airplay_host": "Enter a valid hostname or IP address (optional :port, e.g. 192.168.1.50).",
       "invalid_wake_zones": "Auto-wake zones must be a subset of the selected amp zones.",
       "duplicate_display_name": "Another enabled source already uses that display name.",
       "invalid_power_thresholds": "Power OFF threshold must be lower than Power ON threshold."

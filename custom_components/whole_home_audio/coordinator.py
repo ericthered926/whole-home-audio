@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from .airplay import parse_airplay_host, probe_airplay_active
 from .mixer import ProportionalMixer
 
 _LOGGER = logging.getLogger(__name__)
@@ -37,6 +38,8 @@ class StreamSettings:
     source_name: str
     zone_entities: tuple[str, ...]
     backing_player: str = ""
+    airplay_host: str = ""
+    airplay_poll_s: float = 3.0
     wake_zones: tuple[str, ...] = ()
     idle_timeout_s: float = 900.0
     startup_volume: float = 0.35
@@ -60,6 +63,7 @@ class StreamCoordinator:
         adapter: HaAdapter,
         *,
         lock: asyncio.Lock | None = None,
+        airplay_probe: Callable[[str, int], Awaitable[bool | None]] | None = None,
     ) -> None:
         self.settings = settings
         self.adapter = adapter
@@ -70,6 +74,12 @@ class StreamCoordinator:
         self._plug_state = "unknown"
         self._plug_applied: str | None = None
         self._plug_task: asyncio.Task | None = None
+        self._airplay_probe = (
+            airplay_probe if airplay_probe is not None else probe_airplay_active
+        )
+        self._airplay_active: bool | None = None
+        self._airplay_failures = 0
+        self._airplay_task: asyncio.Task | None = None
         self._listeners: list[Callable[[], None]] = []
 
     # -- listeners & lifecycle ----------------------------------------------
@@ -88,7 +98,7 @@ class StreamCoordinator:
             cb()
 
     async def shutdown(self) -> None:
-        for task in (self._idle_task, self._plug_task):
+        for task in (self._idle_task, self._plug_task, self._airplay_task):
             if task is not None and not task.done():
                 task.cancel()
                 try:
@@ -97,6 +107,12 @@ class StreamCoordinator:
                     pass
         self._idle_task = None
         self._plug_task = None
+        self._airplay_task = None
+
+    @property
+    def airplay_active(self) -> bool | None:
+        """Latest AirPlay 2 active-session flag (0x800), or None if unconfigured/unknown."""
+        return self._airplay_active
 
     # -- state queries ------------------------------------------------------
 
@@ -449,6 +465,64 @@ class StreamCoordinator:
                 pass
         self._plug_task = None
 
+    # -- optional AirPlay 2 /info active-session monitor --------------------
+
+    def start_airplay_monitor(self) -> None:
+        """Start background polling of ``airplay_host`` if configured."""
+        if not self.settings.airplay_host:
+            return
+        if self._airplay_task is not None and not self._airplay_task.done():
+            return
+        try:
+            host, port = parse_airplay_host(self.settings.airplay_host)
+        except ValueError as err:
+            _LOGGER.warning(
+                "invalid airplay_host %r for %s: %s",
+                self.settings.airplay_host,
+                self.settings.source_name,
+                err,
+            )
+            return
+        self._airplay_task = asyncio.create_task(self._airplay_poll_loop(host, port))
+
+    async def handle_airplay_active(self, active: bool) -> None:
+        """Handle an AirPlay 2 active-session (0x800) state observation."""
+        async with self._lock:
+            prev = self._airplay_active
+            self._airplay_active = active
+            if prev is None:
+                # Establish initial baseline without hijacking rooms on HA restart.
+                self.notify()
+                return
+            if active and not prev:
+                await self._cancel_idle_task()
+                if self.settings.wake_zones:
+                    await self._join_zones_locked(self.settings.wake_zones)
+                self.notify()
+                return
+            if prev and not active:
+                await self._start_idle_sleep_locked()
+                self.notify()
+
+    async def _airplay_poll_loop(self, host: str, port: int) -> None:
+        max_consecutive_failures = 5
+        try:
+            while True:
+                result = await self._airplay_probe(host, port)
+                if result is None:
+                    self._airplay_failures += 1
+                    if (
+                        self._airplay_active is True
+                        and self._airplay_failures >= max_consecutive_failures
+                    ):
+                        await self.handle_airplay_active(False)
+                else:
+                    self._airplay_failures = 0
+                    await self.handle_airplay_active(result)
+                await asyncio.sleep(max(0.01, self.settings.airplay_poll_s))
+        except asyncio.CancelledError:
+            return
+
 
 @dataclass(frozen=True)
 class HubSettings:
@@ -505,6 +579,11 @@ class AudioHub:
                 await self.adapter.call_service("media_player", "turn_off", {"entity_id": zone})
             for coord in self.streams.values():
                 coord.notify()
+
+    def start_monitors(self) -> None:
+        """Start background source monitors (e.g. AirPlay 2 /info polling)."""
+        for coord in self.streams.values():
+            coord.start_airplay_monitor()
 
     async def shutdown(self) -> None:
         """Cancel all timers across every source coordinator."""

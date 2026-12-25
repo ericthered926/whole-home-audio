@@ -15,6 +15,7 @@ from homeassistant.helpers.event import async_track_state_change_event
 
 from .const import (
     ATTR_ZONES,
+    CONF_AIRPLAY_HOST,
     CONF_BACKING_PLAYER,
     CONF_CREATE_JOIN_SWITCHES,
     CONF_DISPLAY_NAME,
@@ -32,6 +33,7 @@ from .const import (
     CONF_VOLUME_MODE,
     CONF_WAKE_ZONES,
     CONF_ZONE_ENTITIES,
+    DEFAULT_AIRPLAY_POLL_S,
     DEFAULT_CREATE_JOIN_SWITCHES,
     DEFAULT_IDLE_TIMEOUT_S,
     DEFAULT_MAX_VOLUME,
@@ -114,6 +116,8 @@ def _hub_settings_from_entry(entry: ConfigEntry) -> HubSettings:
                 source_name=source_name,
                 zone_entities=zone_entities,
                 backing_player=str(sc.get(CONF_BACKING_PLAYER) or ""),
+                airplay_host=str(sc.get(CONF_AIRPLAY_HOST) or ""),
+                airplay_poll_s=DEFAULT_AIRPLAY_POLL_S,
                 wake_zones=wake_zones,
                 idle_timeout_s=idle_timeout_s,
                 startup_volume=startup_volume,
@@ -281,6 +285,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
     _register_services(hass)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    hub.start_monitors()
     return True
 
 
