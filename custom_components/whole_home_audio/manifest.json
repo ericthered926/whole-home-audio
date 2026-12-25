@@ -1,11 +1,12 @@
 {
   "domain": "whole_home_audio",
   "name": "Whole Home Audio",
+  "after_dependencies": ["zeroconf"],
   "codeowners": ["@ericthered926"],
   "config_flow": true,
   "documentation": "https://github.com/ericthered926/whole-home-audio",
   "integration_type": "helper",
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/ericthered926/whole-home-audio/issues",
-  "version": "0.4.1"
+  "version": "0.5.0"
 }

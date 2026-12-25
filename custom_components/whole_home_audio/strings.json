@@ -49,11 +49,11 @@
       },
       "source_settings": {
         "title": "Configure Source",
-        "description": "Configuring **{source}**. All fields are optional. For an AirPort Express 2nd Gen (firmware 7.8+), enter its local IP address (e.g. 192.168.1.50) under AirPlay 2 IP address for automatic wake/sleep. Leave Display name blank to keep \"{source}\", and leave Auto-sleep delay blank to use the hub default.",
+        "description": "Configuring **{source}**. All fields are optional. For an AirPort Express 2nd Gen (firmware 7.8+), select it from the AirPlay 2 dropdown (or type its local IP address, e.g. 192.168.1.50) for automatic wake/sleep. Leave Display name blank to keep \"{source}\", and leave Auto-sleep delay blank to use the hub default.",
         "data": {
           "display_name": "Display name override (optional)",
           "backing_player": "Backing media player (optional, e.g. Chromecast/Apple TV/WiiM)",
-          "airplay_host": "AirPlay 2 IP address (optional — e.g. 192.168.1.50 for AirPort Express)",
+          "airplay_host": "AirPlay 2 receiver / IP address (optional — pick discovered or enter IP)",
           "wake_zones": "Auto-wake zones when playback starts (optional)",
           "idle_timeout_s": "Auto-sleep delay override in seconds (optional)",
           "power_sensor": "Power sensor for auto on/off (optional, e.g. turntable plug)"
@@ -139,11 +139,11 @@
       },
       "source_settings": {
         "title": "Configure Source",
-        "description": "Configuring **{source}**. All fields are optional. For an AirPort Express 2nd Gen (firmware 7.8+), enter its local IP address (e.g. 192.168.1.50) under AirPlay 2 IP address for automatic wake/sleep. Leave Display name blank to keep \"{source}\", and leave Auto-sleep delay blank to use the hub default.",
+        "description": "Configuring **{source}**. All fields are optional. For an AirPort Express 2nd Gen (firmware 7.8+), select it from the AirPlay 2 dropdown (or type its local IP address, e.g. 192.168.1.50) for automatic wake/sleep. Leave Display name blank to keep \"{source}\", and leave Auto-sleep delay blank to use the hub default.",
         "data": {
           "display_name": "Display name override (optional)",
           "backing_player": "Backing media player (optional, e.g. Chromecast/Apple TV/WiiM)",
-          "airplay_host": "AirPlay 2 IP address (optional — e.g. 192.168.1.50 for AirPort Express)",
+          "airplay_host": "AirPlay 2 receiver / IP address (optional — pick discovered or enter IP)",
           "wake_zones": "Auto-wake zones when playback starts (optional)",
           "idle_timeout_s": "Auto-sleep delay override in seconds (optional)",
           "power_sensor": "Power sensor for auto on/off (optional, e.g. turntable plug)"

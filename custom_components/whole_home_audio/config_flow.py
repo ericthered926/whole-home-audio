@@ -1,7 +1,9 @@
 """Amp-first config and options flows for Whole Home Audio."""
 from __future__ import annotations
 
+import asyncio
 import copy
+import logging
 import uuid
 from typing import Any
 
@@ -10,7 +12,7 @@ from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er, selector
 
-from .airplay import parse_airplay_host
+from .airplay import DEFAULT_AIRPLAY_PORT, parse_airplay_host
 from .const import (
     CONF_AIRPLAY_HOST,
     CONF_AMP_INTEGRATION,
@@ -56,6 +58,96 @@ from .const import (
     VOLUME_MODE_RELATIVE,
     VOLUME_MODE_SYNC,
 )
+
+
+_LOGGER = logging.getLogger(__name__)
+_AIRPLAY_SERVICE_TYPE = "_airplay._tcp.local."
+_AIRPLAY_DISCOVERY_WAIT_S = 0.8
+
+
+async def _async_discover_airplay_options(
+    hass: HomeAssistant,
+) -> list[dict[str, str]]:
+    """Browse local ``_airplay._tcp.local.`` services to populate a dropdown.
+
+    Never auto-selects a receiver and falls back to an empty list if Zeroconf
+    is unavailable so manual IP entry always works.
+    """
+    try:
+        from homeassistant.components import zeroconf as ha_zeroconf
+        from zeroconf import IPVersion, ServiceStateChange
+        from zeroconf.asyncio import AsyncServiceBrowser, AsyncServiceInfo
+
+        aiozc = await ha_zeroconf.async_get_async_instance(hass)
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.debug("AirPlay Zeroconf discovery unavailable: %s", err)
+        return []
+
+    discovered_names: set[str] = set()
+
+    def _on_service_change(
+        zc: Any,
+        service_type: str,
+        name: str,
+        state_change: Any,
+    ) -> None:
+        if state_change is not ServiceStateChange.Removed:
+            discovered_names.add(name)
+
+    browser = AsyncServiceBrowser(
+        aiozc.zeroconf,
+        [_AIRPLAY_SERVICE_TYPE],
+        handlers=[_on_service_change],
+    )
+    try:
+        await asyncio.sleep(_AIRPLAY_DISCOVERY_WAIT_S)
+    finally:
+        await browser.async_cancel()
+
+    if not discovered_names:
+        return []
+
+    async def _resolve(service_name: str) -> tuple[str, str] | None:
+        info = AsyncServiceInfo(_AIRPLAY_SERVICE_TYPE, service_name)
+        try:
+            found = await info.async_request(aiozc.zeroconf, timeout=1000)
+        except Exception:  # noqa: BLE001
+            return None
+        if not found:
+            return None
+        addrs = info.parsed_addresses(IPVersion.V4Only) or info.parsed_addresses()
+        if not addrs:
+            return None
+        ip = addrs[0]
+        port = info.port or DEFAULT_AIRPLAY_PORT
+        host_val = f"{ip}:{port}" if port != DEFAULT_AIRPLAY_PORT else ip
+        friendly = service_name.removesuffix(f".{_AIRPLAY_SERVICE_TYPE}")
+        props = info.properties or {}
+        raw_model = props.get(b"model")
+        model = (
+            raw_model.decode("utf-8", errors="ignore").strip()
+            if isinstance(raw_model, (bytes, bytearray))
+            else ""
+        )
+        label = (
+            f"{friendly} — {host_val} ({model})"
+            if model
+            else f"{friendly} — {host_val}"
+        )
+        return host_val, label
+
+    results = await asyncio.gather(*(_resolve(n) for n in sorted(discovered_names)))
+    by_host: dict[str, str] = {}
+    for item in results:
+        if item is None:
+            continue
+        host_val, label = item
+        by_host.setdefault(host_val, label)
+
+    return [
+        {"value": host_val, "label": label}
+        for host_val, label in sorted(by_host.items(), key=lambda kv: kv[1].lower())
+    ]
 
 
 def _amp_integrations(hass: HomeAssistant) -> list[str]:
@@ -403,6 +495,7 @@ def _select_source_schema(
 def _source_settings_schema(
     current_cfg: dict[str, Any],
     zone_entities: list[str],
+    airplay_options: list[dict[str, str]] | None = None,
 ) -> vol.Schema:
     display_key, display_sel = _optional_text(
         CONF_DISPLAY_NAME, current_cfg.get(CONF_DISPLAY_NAME)
@@ -413,9 +506,27 @@ def _source_settings_schema(
         "media_player",
         exclude_entities=zone_entities,
     )
-    airplay_key, airplay_sel = _optional_text(
-        CONF_AIRPLAY_HOST, current_cfg.get(CONF_AIRPLAY_HOST)
-    )
+    current_airplay = str(current_cfg.get(CONF_AIRPLAY_HOST) or "").strip() or None
+    if airplay_options:
+        options = list(airplay_options)
+        if current_airplay and not any(o["value"] == current_airplay for o in options):
+            options.insert(0, {"value": current_airplay, "label": current_airplay})
+        airplay_key: Any = (
+            vol.Optional(
+                CONF_AIRPLAY_HOST, description={"suggested_value": current_airplay}
+            )
+            if current_airplay
+            else vol.Optional(CONF_AIRPLAY_HOST)
+        )
+        airplay_sel: Any = selector.SelectSelector(
+            selector.SelectSelectorConfig(
+                options=options,
+                custom_value=True,
+                mode="dropdown",
+            )
+        )
+    else:
+        airplay_key, airplay_sel = _optional_text(CONF_AIRPLAY_HOST, current_airplay)
     power_key, power_sel = _optional_entity(
         CONF_POWER_SENSOR,
         current_cfg.get(CONF_POWER_SENSOR),
@@ -801,6 +912,12 @@ class WholeHomeAudioConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._data: dict[str, Any] = {}
         self._editing_source: str = ""
         self._pending_source_cfg: dict[str, Any] = {}
+        self._airplay_options: list[dict[str, str]] | None = None
+
+    async def _get_airplay_options(self) -> list[dict[str, str]]:
+        if self._airplay_options is None:
+            self._airplay_options = await _async_discover_airplay_options(self.hass)
+        return self._airplay_options
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -972,9 +1089,10 @@ class WholeHomeAudioConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         else:
             defaults = existing_cfg
 
+        airplay_options = await self._get_airplay_options()
         return self.async_show_form(
             step_id="source_settings",
-            data_schema=_source_settings_schema(defaults, zones),
+            data_schema=_source_settings_schema(defaults, zones, airplay_options),
             errors=errors,
             description_placeholders={"source": self._editing_source},
         )
@@ -1073,6 +1191,12 @@ class WholeHomeAudioOptionsFlow(config_entries.OptionsFlow):
         self._pending_source_cfg: dict[str, Any] = {}
         self._editing_group_id: str = ""
         self._editing_preset_id: str = ""
+        self._airplay_options: list[dict[str, str]] | None = None
+
+    async def _get_airplay_options(self) -> list[dict[str, str]]:
+        if self._airplay_options is None:
+            self._airplay_options = await _async_discover_airplay_options(self.hass)
+        return self._airplay_options
 
     def _current_cfg(self) -> dict[str, Any]:
         return copy.deepcopy(dict(self.config_entry.options or self.config_entry.data))
@@ -1233,9 +1357,10 @@ class WholeHomeAudioOptionsFlow(config_entries.OptionsFlow):
         else:
             defaults = existing_cfg
 
+        airplay_options = await self._get_airplay_options()
         return self.async_show_form(
             step_id="source_settings",
-            data_schema=_source_settings_schema(defaults, zones),
+            data_schema=_source_settings_schema(defaults, zones, airplay_options),
             errors=errors,
             description_placeholders={"source": self._editing_source},
         )

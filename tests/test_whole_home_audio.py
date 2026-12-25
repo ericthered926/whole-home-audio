@@ -1090,3 +1090,24 @@ def test_ha_state_change_listeners_are_decorated_with_callback():
         assert "callback" in func_decorators.get(name, set()), (
             f"{name} passed to async_track_state_change_event must be decorated with @callback"
         )
+
+
+def test_device_info_uses_via_device_id_and_manifest_keys_sorted():
+    """Regression: HA 2026+ deprecates DeviceInfo(via_device=...) in favor of via_device_id,
+    and hassfest requires manifest.json keys after domain/name to be sorted."""
+    import ast
+    import json
+
+    for py_path in sorted(_PKG_DIR.glob("*.py")):
+        tree = ast.parse(py_path.read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                for kw in node.keywords:
+                    assert kw.arg != "via_device", (
+                        f"{py_path.name} uses deprecated via_device= instead of via_device_id="
+                    )
+
+    manifest = json.loads((_PKG_DIR / "manifest.json").read_text())
+    keys = list(manifest.keys())
+    assert keys[:2] == ["domain", "name"]
+    assert keys[2:] == sorted(keys[2:])

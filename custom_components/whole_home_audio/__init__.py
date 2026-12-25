@@ -87,6 +87,7 @@ class WholeHomeAudioRuntime:
 
     hub: AudioHub
     volume_store: Store[dict[str, float]]
+    hub_device_id: str
 
 
 def _make_volume_store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, float]]:
@@ -363,21 +364,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         _HomeAssistantAdapter(hass),
         on_volumes_changed=_schedule_volume_save,
     )
-    entry.runtime_data = WholeHomeAudioRuntime(hub=hub, volume_store=volume_store)
-
-    # Restore persisted per-room volumes first; live ON zones below override them.
-    stored_volumes = await volume_store.async_load()
-    if isinstance(stored_volumes, dict):
-        hub.restore_zone_volumes(stored_volumes)
-
-    # Register the parent hub device before platforms create via_device children.
-    dr.async_get(hass).async_get_or_create(
+    # Register the parent hub device first so child devices can link via_device_id.
+    hub_device = dr.async_get(hass).async_get_or_create(
         config_entry_id=entry.entry_id,
         identifiers={hub_device_identifier(entry.entry_id)},
         name=hub_settings.hub_name,
         manufacturer=INTEGRATION_NAME,
         model="Multi-Zone Audio Hub",
     )
+    entry.runtime_data = WholeHomeAudioRuntime(
+        hub=hub,
+        volume_store=volume_store,
+        hub_device_id=hub_device.id,
+    )
+
+    # Restore persisted per-room volumes first; live ON zones below override them.
+    stored_volumes = await volume_store.async_load()
+    if isinstance(stored_volumes, dict):
+        hub.restore_zone_volumes(stored_volumes)
+
     _prune_stale_registry_entries(hass, entry, hub_settings)
 
     if hub_settings.zone_entities:

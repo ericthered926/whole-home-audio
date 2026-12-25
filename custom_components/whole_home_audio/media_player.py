@@ -15,7 +15,6 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
     INTEGRATION_NAME,
-    hub_device_identifier,
     source_device_identifier,
     stream_unique_id,
 )
@@ -43,9 +42,13 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    hub: AudioHub = entry.runtime_data.hub
+    runtime = entry.runtime_data
+    hub: AudioHub = runtime.hub
     async_add_entities(
-        [StreamMediaPlayer(entry, coord) for coord in hub.all_streams()]
+        [
+            StreamMediaPlayer(entry, coord, runtime.hub_device_id)
+            for coord in hub.all_streams()
+        ]
     )
 
 
@@ -55,7 +58,12 @@ class StreamMediaPlayer(MediaPlayerEntity):
     _attr_has_entity_name = True
     _attr_should_poll = False
 
-    def __init__(self, entry: ConfigEntry, coordinator: StreamCoordinator) -> None:
+    def __init__(
+        self,
+        entry: ConfigEntry,
+        coordinator: StreamCoordinator,
+        hub_device_id: str,
+    ) -> None:
         self._entry = entry
         self._coordinator = coordinator
         source_name = coordinator.settings.source_name
@@ -65,7 +73,7 @@ class StreamMediaPlayer(MediaPlayerEntity):
         self._attr_name = None
         self._attr_device_info = DeviceInfo(
             identifiers={source_device_identifier(entry.entry_id, source_name)},
-            via_device=hub_device_identifier(entry.entry_id),
+            via_device_id=hub_device_id,
             name=coordinator.settings.stream_name,
             manufacturer=INTEGRATION_NAME,
             model="Shared Audio Source",

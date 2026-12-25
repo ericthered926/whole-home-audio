@@ -25,7 +25,8 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    hub: AudioHub = entry.runtime_data.hub
+    runtime = entry.runtime_data
+    hub: AudioHub = runtime.hub
     entities: list[SwitchEntity] = [
         PresetSwitch(entry, hub, preset) for preset in hub.all_presets()
     ]
@@ -33,7 +34,9 @@ async def async_setup_entry(
         if not coord.settings.create_join_switches:
             continue
         for zone_id in coord.settings.zone_entities:
-            entities.append(ZoneJoinSwitch(hass, entry, coord, zone_id))
+            entities.append(
+                ZoneJoinSwitch(hass, entry, coord, zone_id, runtime.hub_device_id)
+            )
     if entities:
         async_add_entities(entities)
 
@@ -108,6 +111,7 @@ class ZoneJoinSwitch(SwitchEntity):
         entry: ConfigEntry,
         coordinator: StreamCoordinator,
         zone_entity_id: str,
+        hub_device_id: str,
     ) -> None:
         self._hass = hass
         self._entry = entry
@@ -119,7 +123,7 @@ class ZoneJoinSwitch(SwitchEntity):
         )
         self._attr_device_info = DeviceInfo(
             identifiers={source_device_identifier(entry.entry_id, source_name)},
-            via_device=hub_device_identifier(entry.entry_id),
+            via_device_id=hub_device_id,
             name=coordinator.settings.stream_name,
             manufacturer=INTEGRATION_NAME,
             model="Shared Audio Source",

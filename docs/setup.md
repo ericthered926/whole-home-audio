@@ -69,13 +69,14 @@ All selected sources are ready immediately—click **Finish setup**, or choose
 - **Backing media player** *(optional)*: the real streamer feeding that input
   (e.g. Chromecast, Apple TV, WiiM, `shairport-sync`). Leave blank for analog
   sources like a turntable or receivers that don't expose live playback state.
-- **AirPlay 2 IP address** *(optional)*: local IP address (e.g. `192.168.1.50`,
-  or `ip:port` if not port `7000`) of an AirPlay 2 receiver such as an **AirPort
-  Express 2nd Gen (firmware 7.8+)**. Whole Home Audio polls its RTSP `/info`
-  `statusFlags` (`0x800`) to detect active AirPlay sessions directly—enabling
-  auto-wake, auto-sleep, and `playing` state even when HA's `apple_tv`
-  integration stays `idle`. *(Note: AirPort Express `/info` exposes active
-  playback state, not live iPhone volume or track metadata.)*
+- **AirPlay 2 receiver / IP address** *(optional)*: pick a discovered AirPlay 2
+  receiver from the dropdown (populated via Home Assistant's Zeroconf) or enter
+  a local IP address manually (e.g. `192.168.1.50`, or `ip:port` if not port
+  `7000`) for an **AirPort Express 2nd Gen (firmware 7.8+)**. Whole Home Audio
+  polls its RTSP `/info` `statusFlags` (`0x800`) to detect active AirPlay
+  sessions directly—enabling auto-wake, auto-sleep, and `playing` state even
+  when HA's `apple_tv` integration stays `idle`. *(Note: AirPort Express `/info`
+  exposes active playback state, not live iPhone volume or track metadata.)*
 - **Auto-wake zones** *(optional)*: subset of amp rooms to power on
   automatically when the backing player enters `playing` (or when `turn_on` is
   called on the source).

@@ -29,10 +29,11 @@ around their shared inputs/sources — no Mosquitto broker or custom serial daem
   turning it OFF powers down the rooms still on that source. An optional hub toggle can
   still generate all `rooms × sources` switches if desired.
 - **Hub-level All Zones Off button** & **`whole_home_audio.unjoin` service**.
-- **AirPlay 2 / AirPort Express auto-wake & auto-sleep**: optional AirPlay 2 IP address
-  polls an AirPlay 2 receiver's local RTSP `/info` `statusFlags` (`0x800`), enabling
-  automatic room wake/sleep and `playing` state for AirPort Express 2nd Gen (firmware 7.8+)
-  even when HA's `apple_tv` integration reports `idle`.
+- **AirPlay 2 / AirPort Express auto-wake & auto-sleep**: discovers local AirPlay 2
+  receivers via HA's Zeroconf to populate a dropdown (with manual IP entry still
+  supported) and polls the selected receiver's RTSP `/info` `statusFlags` (`0x800`),
+  enabling automatic room wake/sleep and `playing` state for AirPort Express 2nd Gen
+  (firmware 7.8+) even when HA's `apple_tv` integration reports `idle`.
 - **Diagnostics support**: download live hub, zone, mixer, AirPlay, and power-sensor
   diagnostics directly from the HA integration page.
 - **Optional power-sensor auto on/off**: sustained wattage thresholds for turntables
