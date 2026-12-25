@@ -1056,3 +1056,37 @@ async def test_audio_hub_preset_switches_state_groups_exclusive_and_deactivate()
     assert ha.get_state("media_player.back_porch").state == "on"
     assert ha.get_state("media_player.back_porch").attributes["source"] == "AirPlay"
     await hub.shutdown()
+
+
+def test_ha_state_change_listeners_are_decorated_with_callback():
+    """Regression: plain functions passed to async_track_state_change_event run in
+    HA's executor thread pool, causing RuntimeError on async_write_ha_state."""
+    import ast
+
+    init_path = _PKG_DIR / "__init__.py"
+    tree = ast.parse(init_path.read_text())
+    func_decorators: dict[str, set[str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef):
+            decs = {
+                d.id if isinstance(d, ast.Name) else getattr(d, "attr", "")
+                for d in node.decorator_list
+            }
+            func_decorators[node.name] = decs
+
+    listener_names: list[str] = []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "async_track_state_change_event"
+            and len(node.args) >= 3
+            and isinstance(node.args[2], ast.Name)
+        ):
+            listener_names.append(node.args[2].id)
+
+    assert listener_names, "expected at least one async_track_state_change_event call"
+    for name in listener_names:
+        assert "callback" in func_decorators.get(name, set()), (
+            f"{name} passed to async_track_state_change_event must be decorated with @callback"
+        )

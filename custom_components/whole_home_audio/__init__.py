@@ -6,7 +6,7 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import Event, HomeAssistant, ServiceCall
+from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
 from homeassistant.helpers import (
     config_validation as cv,
     device_registry as dr,
@@ -311,6 +311,7 @@ def _attach_stream_listeners(
 ) -> None:
     """Attach optional backing-player and power-sensor listeners for one source."""
     if coordinator.settings.backing_player:
+        @callback
         def _on_backing_change(event: Event) -> None:
             old_state = event.data.get("old_state")
             new_state = event.data.get("new_state")
@@ -332,6 +333,7 @@ def _attach_stream_listeners(
         )
 
     if coordinator.settings.power_sensor:
+        @callback
         def _on_power_change(event: Event) -> None:
             new_state = event.data.get("new_state")
             if new_state is None:
@@ -382,6 +384,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         for zone_id in hub_settings.zone_entities:
             hub.remember_zone_volume(zone_id)
 
+        @callback
         def _on_zone_change(event: Event) -> None:
             hub.on_zone_change(event.data.get("entity_id"))
 
