@@ -45,7 +45,7 @@ class StreamSettings:
     startup_volume: float = 0.35
     max_volume: float = 1.0
     volume_mode: str = "relative"  # "relative" | "sync" | "independent"
-    create_join_switches: bool = True
+    create_join_switches: bool = False
     power_sensor: str = ""
     power_on_watts: float = 5.0
     power_off_watts: float = 1.0
@@ -162,16 +162,22 @@ class StreamCoordinator:
                 return float(raw)
         return self.mixer.get(entity_id)
 
-    def remember_zone_volume(self, entity_id: str) -> None:
-        """Record a zone's latest positive volume so waking restores it."""
+    def remember_zone_volume(self, entity_id: str) -> bool:
+        """Record a zone's latest positive volume so waking restores it.
+
+        Returns True when the remembered level changed.
+        """
         if entity_id not in self.settings.zone_entities:
-            return
+            return False
         snap = self.adapter.get_state(entity_id)
         if snap is None or snap.state in _OFF_STATES:
-            return
+            return False
         raw = snap.attributes.get("volume_level")
         if isinstance(raw, (int, float)) and float(raw) > 0.0:
+            prev = self.mixer.get(entity_id)
             self.mixer.set_level(entity_id, float(raw))
+            return self.mixer.get(entity_id) != prev
+        return False
 
     # -- zone grouping & power ----------------------------------------------
 
@@ -180,10 +186,18 @@ class StreamCoordinator:
         async with self._lock:
             await self._join_zones_locked(entity_ids)
 
-    async def _join_zones_locked(self, entity_ids: list[str] | tuple[str, ...]) -> None:
+    async def _join_zones_locked(
+        self,
+        entity_ids: list[str] | tuple[str, ...],
+        *,
+        volume_override: float | None = None,
+    ) -> None:
         allowed = set(self.settings.zone_entities)
         active = set(self.active_zones())
-        targets = [z for z in dict.fromkeys(entity_ids) if z in allowed and z not in active]
+        deduped = [z for z in dict.fromkeys(entity_ids) if z in allowed]
+        if not deduped:
+            return
+        targets = deduped if volume_override is not None else [z for z in deduped if z not in active]
         if not targets:
             return
 
@@ -198,11 +212,24 @@ class StreamCoordinator:
             await asyncio.sleep(self.settings.power_on_delay_s)
 
         for zone in targets:
-            await self.adapter.call_service(
-                "media_player",
-                "select_source",
-                {"entity_id": zone, "source": self.settings.source_name},
-            )
+            if zone not in active:
+                await self.adapter.call_service(
+                    "media_player",
+                    "select_source",
+                    {"entity_id": zone, "source": self.settings.source_name},
+                )
+            if volume_override is not None:
+                vol = round(
+                    min(max(0.0, float(volume_override)), self.settings.max_volume), 3
+                )
+                await self.adapter.call_service(
+                    "media_player",
+                    "volume_set",
+                    {"entity_id": zone, "volume_level": vol},
+                )
+                self.mixer.set_level(zone, vol)
+                continue
+
             live_vol = self._current_zone_volume(zone)
             if zone in was_off or live_vol is None:
                 remembered = self.mixer.get(zone)
@@ -525,43 +552,138 @@ class StreamCoordinator:
 
 
 @dataclass(frozen=True)
+class RoomGroupSettings:
+    """Named reusable group of amp zones (e.g. Downstairs, Outside, All Rooms)."""
+
+    group_id: str
+    name: str
+    zone_entities: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class PresetSettings:
+    """One opt-in stateful switch pairing a source with a room group and/or rooms."""
+
+    preset_id: str
+    name: str
+    source_name: str
+    zone_entities: tuple[str, ...]
+    group_id: str = ""
+    volume: float | None = None
+    exclusive: bool = False
+
+
+@dataclass(frozen=True)
 class HubSettings:
     """Settings for one multi-zone amp hub managing multiple shared sources."""
 
     hub_name: str
     zone_entities: tuple[str, ...]
     streams: tuple[StreamSettings, ...]
+    room_groups: tuple[RoomGroupSettings, ...] = ()
+    presets: tuple[PresetSettings, ...] = ()
 
 
 class AudioHub:
     """Manages all enabled sources for a single multi-zone amp entry.
 
     Shares one ``asyncio.Lock`` across all source coordinators so commands to
-    serial/network matrix amps are strictly ordered, and provides a single
-    amp-wide ``all_zones_off`` action and zone state fan-out.
+    serial/network matrix amps are strictly ordered, persists remembered room
+    volumes via an optional callback, and provides hub-level ``all_zones_off``
+    and preset activation actions.
     """
 
-    def __init__(self, settings: HubSettings, adapter: HaAdapter) -> None:
+    def __init__(
+        self,
+        settings: HubSettings,
+        adapter: HaAdapter,
+        *,
+        on_volumes_changed: Callable[[], None] | None = None,
+    ) -> None:
         self.settings = settings
         self.adapter = adapter
         self._lock = asyncio.Lock()
+        self._on_volumes_changed = on_volumes_changed
+        self._remembered_volumes: dict[str, float] = {}
         self.streams: dict[str, StreamCoordinator] = {
             stream_cfg.source_name: StreamCoordinator(
                 stream_cfg, adapter, lock=self._lock
             )
             for stream_cfg in settings.streams
         }
+        self.room_groups: dict[str, RoomGroupSettings] = {
+            group.group_id: group for group in settings.room_groups
+        }
+        self.presets: dict[str, PresetSettings] = {
+            preset.preset_id: preset for preset in settings.presets
+        }
 
     def all_streams(self) -> list[StreamCoordinator]:
         return list(self.streams.values())
 
+    def all_room_groups(self) -> list[RoomGroupSettings]:
+        return list(self.room_groups.values())
+
+    def all_presets(self) -> list[PresetSettings]:
+        return list(self.presets.values())
+
     def get_stream(self, source_name: str) -> StreamCoordinator | None:
         return self.streams.get(source_name)
 
+    def is_preset_active(self, preset_id: str) -> bool:
+        """Return True when every zone in the preset is currently on its source."""
+        preset = self.presets.get(preset_id)
+        if preset is None or not preset.zone_entities:
+            return False
+        stream = self.streams.get(preset.source_name)
+        if stream is None:
+            return False
+        return all(stream.is_zone_joined(z) for z in preset.zone_entities)
+
+    def preset_active_zones(self, preset_id: str) -> list[str]:
+        """Return the subset of a preset's zones currently on its source."""
+        preset = self.presets.get(preset_id)
+        if preset is None:
+            return []
+        stream = self.streams.get(preset.source_name)
+        if stream is None:
+            return []
+        return [z for z in preset.zone_entities if stream.is_zone_joined(z)]
+
+    def zone_volumes(self) -> dict[str, float]:
+        """Return a JSON-serializable snapshot of remembered positive zone volumes."""
+        out: dict[str, float] = dict(self._remembered_volumes)
+        for coord in self.streams.values():
+            for zone_id, lvl in coord.mixer.levels.items():
+                if zone_id in self.settings.zone_entities and lvl > 0.0:
+                    out[zone_id] = round(float(lvl), 3)
+        return out
+
+    def restore_zone_volumes(self, volumes: dict[str, Any]) -> None:
+        """Seed remembered zone volumes from persistent storage (e.g. on HA boot)."""
+        allowed = set(self.settings.zone_entities)
+        for zone_id, raw in volumes.items():
+            if zone_id not in allowed or not isinstance(raw, (int, float)):
+                continue
+            lvl = float(raw)
+            if lvl <= 0.0:
+                continue
+            clamped = round(min(1.0, lvl), 3)
+            self._remembered_volumes[zone_id] = clamped
+            for coord in self.streams.values():
+                coord.mixer.set_level(zone_id, clamped)
+
     def remember_zone_volume(self, entity_id: str) -> None:
         """Record a zone's latest positive volume across every stream."""
+        changed = False
         for coord in self.streams.values():
-            coord.remember_zone_volume(entity_id)
+            if coord.remember_zone_volume(entity_id):
+                changed = True
+                lvl = coord.mixer.get(entity_id)
+                if lvl is not None and lvl > 0.0:
+                    self._remembered_volumes[entity_id] = lvl
+        if changed and self._on_volumes_changed is not None:
+            self._on_volumes_changed()
 
     def on_zone_change(self, entity_id: str | None) -> None:
         """Handle a zone state change event across all sources."""
@@ -569,6 +691,54 @@ class AudioHub:
             self.remember_zone_volume(entity_id)
         for coord in self.streams.values():
             coord.notify()
+
+    async def activate_preset(self, preset_id: str) -> None:
+        """Turn ON a preset switch: join its rooms to its source (+ optional volume/exclusive)."""
+        preset = self.presets.get(preset_id)
+        if preset is None:
+            return
+        stream = self.streams.get(preset.source_name)
+        if stream is None:
+            return
+        async with self._lock:
+            await stream._cancel_idle_task()
+            target_set = set(preset.zone_entities)
+            if preset.exclusive:
+                for zone in self.settings.zone_entities:
+                    if zone not in target_set:
+                        snap = self.adapter.get_state(zone)
+                        if snap is None or snap.state not in _OFF_STATES:
+                            await self.adapter.call_service(
+                                "media_player", "turn_off", {"entity_id": zone}
+                            )
+            await stream._join_zones_locked(
+                preset.zone_entities,
+                volume_override=preset.volume,
+            )
+            if preset.volume is not None and preset.volume > 0.0:
+                for zone in preset.zone_entities:
+                    lvl = stream.mixer.get(zone)
+                    if lvl is not None and lvl > 0.0:
+                        self._remembered_volumes[zone] = lvl
+                        for other in self.streams.values():
+                            other.mixer.set_level(zone, lvl)
+                if self._on_volumes_changed is not None:
+                    self._on_volumes_changed()
+            for coord in self.streams.values():
+                coord.notify()
+
+    async def deactivate_preset(self, preset_id: str) -> None:
+        """Turn OFF a preset switch: power off its rooms that are still on its source."""
+        preset = self.presets.get(preset_id)
+        if preset is None:
+            return
+        stream = self.streams.get(preset.source_name)
+        if stream is None:
+            return
+        async with self._lock:
+            await stream._unjoin_zones_locked(preset.zone_entities)
+            for coord in self.streams.values():
+                coord.notify()
 
     async def all_zones_off(self) -> None:
         """Cancel idle timers across all sources and power off every zone once."""

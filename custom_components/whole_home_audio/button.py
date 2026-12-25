@@ -20,7 +20,7 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    hub: AudioHub = entry.runtime_data
+    hub: AudioHub = entry.runtime_data.hub
     async_add_entities([AllZonesOffButton(entry, hub)])
 
 

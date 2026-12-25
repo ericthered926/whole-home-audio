@@ -18,15 +18,23 @@ around their shared inputs/sources — no Mosquitto broker or custom serial daem
   - `relative` *(default)*: shifts all joined zones by the same delta (preserves room balance)
   - `sync`: flattens all joined zones to the same target volume
   - `independent`: leaves each zone's volume untouched
-- **Shared per-zone volume memory & safety cap (`max_volume`)**: remembers each room's
-  last positive volume across off/on cycles and across source switches, and enforces an
-  optional upper ceiling (`0.05–1.0`).
-- **Per-zone join switches** (optional): one tap to join or leave a room on any source.
-- **Single hub-level All Zones Off button** & **`whole_home_audio.unjoin` service**.
-- **AirPlay 2 / AirPort Express auto-wake & auto-sleep**: optional `airplay_host` polls an
-  AirPlay 2 receiver's local RTSP `/info` `statusFlags` (`0x800`), enabling automatic
-  room wake/sleep and `playing` state for AirPort Express 2nd Gen (firmware 7.8+) even
-  when HA's `apple_tv` integration reports `idle`.
+- **Persistent per-zone volume memory & safety cap (`max_volume`)**: remembers each room's
+  last positive volume across off/on cycles, across source switches, and across Home
+  Assistant restarts (via HA `Store`), and enforces an optional upper ceiling (`0.05–1.0`).
+- **Reusable room groups & opt-in stateful switches**: switches are **opt-in** by default
+  (no automatic `rooms × sources` entity clutter). Define reusable room groups
+  (*Downstairs*, *Outside*, *All Rooms*) once and create stateful switches for only the
+  room/group + source combos you want (with optional volume override and exclusive mode)—
+  turning a switch ON joins those rooms to that source, showing live ON/OFF state, and
+  turning it OFF powers down the rooms still on that source. An optional hub toggle can
+  still generate all `rooms × sources` switches if desired.
+- **Hub-level All Zones Off button** & **`whole_home_audio.unjoin` service**.
+- **AirPlay 2 / AirPort Express auto-wake & auto-sleep**: optional AirPlay 2 IP address
+  polls an AirPlay 2 receiver's local RTSP `/info` `statusFlags` (`0x800`), enabling
+  automatic room wake/sleep and `playing` state for AirPort Express 2nd Gen (firmware 7.8+)
+  even when HA's `apple_tv` integration reports `idle`.
+- **Diagnostics support**: download live hub, zone, mixer, AirPlay, and power-sensor
+  diagnostics directly from the HA integration page.
 - **Optional power-sensor auto on/off**: sustained wattage thresholds for turntables
   (only shown when a power sensor is selected on a source).
 

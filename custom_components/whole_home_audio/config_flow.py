@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import uuid
 from typing import Any
 
 import voluptuous as vol
@@ -16,6 +17,8 @@ from .const import (
     CONF_BACKING_PLAYER,
     CONF_CREATE_JOIN_SWITCHES,
     CONF_DISPLAY_NAME,
+    CONF_GROUP_ID,
+    CONF_GROUP_NAME,
     CONF_HUB_NAME,
     CONF_IDLE_TIMEOUT_S,
     CONF_MAX_VOLUME,
@@ -24,6 +27,12 @@ from .const import (
     CONF_POWER_ON_DEBOUNCE_S,
     CONF_POWER_ON_WATTS,
     CONF_POWER_SENSOR,
+    CONF_PRESET_EXCLUSIVE,
+    CONF_PRESET_ID,
+    CONF_PRESET_NAME,
+    CONF_PRESET_VOLUME,
+    CONF_PRESETS,
+    CONF_ROOM_GROUPS,
     CONF_SOURCE_CONFIGS,
     CONF_SOURCE_NAME,
     CONF_SOURCES,
@@ -67,6 +76,18 @@ def _zones_for_integration(hass: HomeAssistant, platform: str) -> list[str]:
         for ent in registry.entities.values()
         if ent.domain == "media_player" and ent.platform == platform and ent.disabled_by is None
     )
+
+
+def _zone_friendly_name(hass: HomeAssistant, entity_id: str) -> str:
+    state = hass.states.get(entity_id)
+    if state is not None:
+        friendly = state.attributes.get("friendly_name")
+        if friendly:
+            return str(friendly)
+    ent = er.async_get(hass).async_get(entity_id)
+    if ent is not None and (ent.name or ent.original_name):
+        return str(ent.name or ent.original_name)
+    return entity_id.split(".", 1)[-1].replace("_", " ").title()
 
 
 def _sources_for_zones(hass: HomeAssistant, zone_entities: list[str]) -> list[str]:
@@ -122,6 +143,11 @@ def _source_tags(sc: dict[str, Any]) -> list[str]:
     return tags
 
 
+def _source_display_name(source_name: str, sc: dict[str, Any]) -> str:
+    display = str(sc.get(CONF_DISPLAY_NAME) or "").strip()
+    return display or source_name
+
+
 def _source_label(source_name: str, sc: dict[str, Any]) -> str:
     display = str(sc.get(CONF_DISPLAY_NAME) or "").strip()
     base = f"{source_name} → {display}" if display and display != source_name else source_name
@@ -131,6 +157,82 @@ def _source_label(source_name: str, sc: dict[str, Any]) -> str:
 
 def _source_summary(sources: list[str], source_configs: dict[str, dict[str, Any]]) -> str:
     return ", ".join(_source_label(src, source_configs.get(src) or {}) for src in sources)
+
+
+def _group_label(group: dict[str, Any]) -> str:
+    name = str(group.get(CONF_GROUP_NAME) or "")
+    zones = group.get(CONF_ZONE_ENTITIES) or []
+    return f"{name} ({len(zones)} room{'s' if len(zones) != 1 else ''})"
+
+
+def _groups_summary(groups: list[dict[str, Any]]) -> str:
+    if not groups:
+        return "None"
+    return ", ".join(_group_label(g) for g in groups)
+
+
+def _group_by_id(room_groups: list[dict[str, Any]], group_id: str) -> dict[str, Any] | None:
+    for grp in room_groups:
+        if grp.get(CONF_GROUP_ID) == group_id:
+            return grp
+    return None
+
+
+def _preset_label(
+    preset: dict[str, Any],
+    source_configs: dict[str, dict[str, Any]],
+    room_groups: list[dict[str, Any]],
+) -> str:
+    name = str(preset.get(CONF_PRESET_NAME) or "")
+    src = str(preset.get(CONF_SOURCE_NAME) or "")
+    src_display = _source_display_name(src, source_configs.get(src) or {})
+    gid = str(preset.get(CONF_GROUP_ID) or "")
+    grp = _group_by_id(room_groups, gid) if gid else None
+    grp_zones = list(grp.get(CONF_ZONE_ENTITIES) or []) if grp else []
+    explicit_zones = list(preset.get(CONF_ZONE_ENTITIES) or [])
+    total_zones = list(dict.fromkeys([*grp_zones, *explicit_zones]))
+    parts = [src_display]
+    if grp is not None:
+        parts.append(str(grp[CONF_GROUP_NAME]))
+        if explicit_zones:
+            parts.append(f"+{len(explicit_zones)} room{'s' if len(explicit_zones) != 1 else ''}")
+    else:
+        parts.append(f"{len(total_zones)} room{'s' if len(total_zones) != 1 else ''}")
+    if preset.get(CONF_PRESET_VOLUME) is not None:
+        parts.append(f"vol {preset[CONF_PRESET_VOLUME]}")
+    if preset.get(CONF_PRESET_EXCLUSIVE):
+        parts.append("exclusive")
+    return f"{name} ({', '.join(parts)})"
+
+
+def _presets_summary(
+    presets: list[dict[str, Any]],
+    source_configs: dict[str, dict[str, Any]],
+    room_groups: list[dict[str, Any]],
+) -> str:
+    if not presets:
+        return "None"
+    return ", ".join(_preset_label(p, source_configs, room_groups) for p in presets)
+
+
+def _auto_preset_name(
+    hass: HomeAssistant,
+    source_name: str,
+    source_configs: dict[str, dict[str, Any]],
+    group_id: str,
+    room_groups: list[dict[str, Any]],
+    explicit_zones: list[str],
+) -> str:
+    src_display = _source_display_name(source_name, source_configs.get(source_name) or {})
+    grp = _group_by_id(room_groups, group_id) if group_id else None
+    if grp is not None:
+        grp_name = str(grp[CONF_GROUP_NAME])
+        if explicit_zones:
+            return f"{grp_name} + {len(explicit_zones)} {src_display}"
+        return f"{grp_name} {src_display}"
+    if len(explicit_zones) == 1:
+        return f"{_zone_friendly_name(hass, explicit_zones[0])} {src_display}"
+    return f"{len(explicit_zones)} Rooms {src_display}"
 
 
 def _optional_entity(
@@ -378,6 +480,148 @@ def _power_schema(defaults: dict[str, Any]) -> vol.Schema:
     )
 
 
+def _select_group_schema(room_groups: list[dict[str, Any]]) -> vol.Schema:
+    options = [
+        {"value": str(g[CONF_GROUP_ID]), "label": _group_label(g)}
+        for g in room_groups
+    ]
+    return vol.Schema(
+        {
+            vol.Required(
+                CONF_GROUP_ID, default=str(room_groups[0][CONF_GROUP_ID])
+            ): selector.SelectSelector(
+                selector.SelectSelectorConfig(options=options, mode="dropdown")
+            ),
+        }
+    )
+
+
+def _group_form_schema(
+    defaults: dict[str, Any],
+    zone_entities: list[str],
+) -> vol.Schema:
+    raw_zones = defaults.get(CONF_ZONE_ENTITIES)
+    default_zones = (
+        list(zone_entities)
+        if raw_zones is None
+        else [z for z in raw_zones if z in zone_entities]
+    )
+    zones_cfg_kwargs: dict[str, Any] = {"domain": "media_player", "multiple": True}
+    if zone_entities:
+        zones_cfg_kwargs["include_entities"] = zone_entities
+    return vol.Schema(
+        {
+            vol.Required(
+                CONF_GROUP_NAME, default=str(defaults.get(CONF_GROUP_NAME) or "")
+            ): selector.TextSelector(),
+            vol.Required(
+                CONF_ZONE_ENTITIES, default=default_zones
+            ): selector.EntitySelector(selector.EntitySelectorConfig(**zones_cfg_kwargs)),
+        }
+    )
+
+
+def _select_preset_schema(
+    presets: list[dict[str, Any]],
+    source_configs: dict[str, dict[str, Any]],
+    room_groups: list[dict[str, Any]],
+) -> vol.Schema:
+    options = [
+        {
+            "value": str(p[CONF_PRESET_ID]),
+            "label": _preset_label(p, source_configs, room_groups),
+        }
+        for p in presets
+    ]
+    return vol.Schema(
+        {
+            vol.Required(
+                CONF_PRESET_ID, default=str(presets[0][CONF_PRESET_ID])
+            ): selector.SelectSelector(
+                selector.SelectSelectorConfig(options=options, mode="dropdown")
+            ),
+        }
+    )
+
+
+def _preset_form_schema(
+    defaults: dict[str, Any],
+    sources: list[str],
+    source_configs: dict[str, dict[str, Any]],
+    room_groups: list[dict[str, Any]],
+    zone_entities: list[str],
+) -> vol.Schema:
+    name_key, name_sel = _optional_text(CONF_PRESET_NAME, defaults.get(CONF_PRESET_NAME))
+    source_options = [
+        {
+            "value": src,
+            "label": _source_display_name(src, source_configs.get(src) or {}),
+        }
+        for src in sources
+    ]
+    default_source = defaults.get(CONF_SOURCE_NAME)
+    if default_source not in sources:
+        default_source = sources[0]
+
+    default_zones = [
+        z for z in (defaults.get(CONF_ZONE_ENTITIES) or []) if z in zone_entities
+    ]
+    zones_cfg_kwargs: dict[str, Any] = {"domain": "media_player", "multiple": True}
+    if zone_entities:
+        zones_cfg_kwargs["include_entities"] = zone_entities
+
+    vol_override = defaults.get(CONF_PRESET_VOLUME)
+    vol_key: Any = (
+        vol.Optional(CONF_PRESET_VOLUME, description={"suggested_value": vol_override})
+        if vol_override is not None and vol_override != ""
+        else vol.Optional(CONF_PRESET_VOLUME)
+    )
+
+    fields: dict[Any, Any] = {
+        name_key: name_sel,
+        vol.Required(CONF_SOURCE_NAME, default=default_source): selector.SelectSelector(
+            selector.SelectSelectorConfig(options=source_options, mode="dropdown")
+        ),
+    }
+
+    if room_groups:
+        valid_group_ids = {str(g[CONF_GROUP_ID]) for g in room_groups}
+        cur_gid = str(defaults.get(CONF_GROUP_ID) or "")
+        if cur_gid not in valid_group_ids:
+            cur_gid = ""
+        group_options = [
+            {"value": str(g[CONF_GROUP_ID]), "label": _group_label(g)}
+            for g in room_groups
+        ]
+        group_key: Any = (
+            vol.Optional(CONF_GROUP_ID, description={"suggested_value": cur_gid})
+            if cur_gid
+            else vol.Optional(CONF_GROUP_ID)
+        )
+        fields[group_key] = selector.SelectSelector(
+            selector.SelectSelectorConfig(options=group_options, mode="dropdown")
+        )
+        fields[vol.Optional(CONF_ZONE_ENTITIES, default=default_zones)] = (
+            selector.EntitySelector(selector.EntitySelectorConfig(**zones_cfg_kwargs))
+        )
+    else:
+        fields[vol.Required(CONF_ZONE_ENTITIES, default=default_zones)] = (
+            selector.EntitySelector(selector.EntitySelectorConfig(**zones_cfg_kwargs))
+        )
+
+    fields[vol_key] = selector.NumberSelector(
+        selector.NumberSelectorConfig(min=0, max=1, step=0.05, mode="box")
+    )
+    fields[
+        vol.Optional(
+            CONF_PRESET_EXCLUSIVE,
+            default=bool(defaults.get(CONF_PRESET_EXCLUSIVE, False)),
+        )
+    ] = selector.BooleanSelector()
+
+    return vol.Schema(fields)
+
+
 def _extract_and_validate_setup(
     user_input: dict[str, Any], has_source_options: bool
 ) -> tuple[dict[str, str], list[str]]:
@@ -447,6 +691,99 @@ def _clean_source_settings(user_input: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _validate_group(
+    user_input: dict[str, Any],
+    zone_entities: list[str],
+    existing_groups: list[dict[str, Any]],
+    *,
+    editing_group_id: str | None = None,
+) -> dict[str, str]:
+    name = str(user_input.get(CONF_GROUP_NAME) or "").strip()
+    if not name:
+        return {"base": "empty_group_name"}
+    for other in existing_groups:
+        if editing_group_id and other.get(CONF_GROUP_ID) == editing_group_id:
+            continue
+        if str(other.get(CONF_GROUP_NAME) or "").strip().lower() == name.lower():
+            return {"base": "duplicate_group_name"}
+    zones = list(user_input.get(CONF_ZONE_ENTITIES) or [])
+    if not zones:
+        return {"base": "no_zones"}
+    if not set(zones).issubset(set(zone_entities)):
+        return {"base": "invalid_wake_zones"}
+    return {}
+
+
+def _clean_group(user_input: dict[str, Any], group_id: str) -> dict[str, Any]:
+    return {
+        CONF_GROUP_ID: group_id,
+        CONF_GROUP_NAME: str(user_input[CONF_GROUP_NAME]).strip(),
+        CONF_ZONE_ENTITIES: list(dict.fromkeys(user_input[CONF_ZONE_ENTITIES])),
+    }
+
+
+def _validate_preset(
+    hass: HomeAssistant,
+    user_input: dict[str, Any],
+    zone_entities: list[str],
+    room_groups: list[dict[str, Any]],
+    source_configs: dict[str, dict[str, Any]],
+    existing_presets: list[dict[str, Any]],
+    *,
+    editing_preset_id: str | None = None,
+) -> tuple[dict[str, str], str]:
+    group_id = str(user_input.get(CONF_GROUP_ID) or "").strip()
+    grp = _group_by_id(room_groups, group_id) if group_id else None
+    explicit_zones = list(user_input.get(CONF_ZONE_ENTITIES) or [])
+    if not set(explicit_zones).issubset(set(zone_entities)):
+        return {"base": "invalid_wake_zones"}, ""
+    resolved_zones = list(
+        dict.fromkeys(
+            [*(grp.get(CONF_ZONE_ENTITIES) or [] if grp else []), *explicit_zones]
+        )
+    )
+    if not resolved_zones:
+        return {"base": "no_zones"}, ""
+
+    custom_name = str(user_input.get(CONF_PRESET_NAME) or "").strip()
+    name = custom_name or _auto_preset_name(
+        hass,
+        str(user_input[CONF_SOURCE_NAME]).strip(),
+        source_configs,
+        group_id if grp is not None else "",
+        room_groups,
+        explicit_zones,
+    )
+    for other in existing_presets:
+        if editing_preset_id and other.get(CONF_PRESET_ID) == editing_preset_id:
+            continue
+        if str(other.get(CONF_PRESET_NAME) or "").strip().lower() == name.lower():
+            return {"base": "duplicate_preset_name"}, ""
+    return {}, name
+
+
+def _clean_preset(
+    user_input: dict[str, Any],
+    preset_id: str,
+    resolved_name: str,
+    valid_group_ids: set[str],
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        CONF_PRESET_ID: preset_id,
+        CONF_PRESET_NAME: resolved_name,
+        CONF_SOURCE_NAME: str(user_input[CONF_SOURCE_NAME]).strip(),
+        CONF_ZONE_ENTITIES: list(dict.fromkeys(user_input.get(CONF_ZONE_ENTITIES) or [])),
+        CONF_PRESET_EXCLUSIVE: bool(user_input.get(CONF_PRESET_EXCLUSIVE, False)),
+    }
+    group_id = str(user_input.get(CONF_GROUP_ID) or "").strip()
+    if group_id and group_id in valid_group_ids:
+        out[CONF_GROUP_ID] = group_id
+    raw_vol = user_input.get(CONF_PRESET_VOLUME)
+    if raw_vol is not None and raw_vol != "":
+        out[CONF_PRESET_VOLUME] = round(max(0.0, min(1.0, float(raw_vol))), 3)
+    return out
+
+
 def _validate_power(user_input: dict[str, Any]) -> dict[str, str]:
     on_w = float(user_input.get(CONF_POWER_ON_WATTS, DEFAULT_POWER_ON_WATTS))
     off_w = float(user_input.get(CONF_POWER_OFF_WATTS, DEFAULT_POWER_OFF_WATTS))
@@ -484,6 +821,8 @@ class WholeHomeAudioConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._data = {
                 CONF_HUB_NAME: hub_name,
                 CONF_SOURCE_CONFIGS: {},
+                CONF_ROOM_GROUPS: [],
+                CONF_PRESETS: [],
             }
             if amp:
                 zones = _zones_for_integration(self.hass, amp)
@@ -561,14 +900,26 @@ class WholeHomeAudioConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_sources_menu(
         self, user_input: dict[str, Any] | None = None
     ) -> config_entries.ConfigFlowResult:
+        source_configs = self._data.get(CONF_SOURCE_CONFIGS) or {}
+        room_groups = list(self._data.get(CONF_ROOM_GROUPS, []))
         summary = _source_summary(
             list(self._data.get(CONF_SOURCES, [])),
-            self._data.get(CONF_SOURCE_CONFIGS) or {},
+            source_configs,
+        )
+        groups_summary = _groups_summary(room_groups)
+        presets_summary = _presets_summary(
+            list(self._data.get(CONF_PRESETS, [])),
+            source_configs,
+            room_groups,
         )
         return self.async_show_menu(
             step_id="sources_menu",
-            menu_options=["finish", "configure_source"],
-            description_placeholders={"sources": summary},
+            menu_options=["finish", "configure_source", "add_group", "add_preset"],
+            description_placeholders={
+                "sources": summary,
+                "groups": groups_summary,
+                "presets": presets_summary,
+            },
         )
 
     async def async_step_finish(
@@ -654,6 +1005,59 @@ class WholeHomeAudioConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             description_placeholders={"source": self._editing_source},
         )
 
+    async def async_step_add_group(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        errors: dict[str, str] = {}
+        zones = list(self._data.get(CONF_ZONE_ENTITIES, []))
+        groups: list[dict[str, Any]] = self._data.setdefault(CONF_ROOM_GROUPS, [])
+
+        if user_input is not None:
+            errors = _validate_group(user_input, zones, groups)
+            if not errors:
+                groups.append(_clean_group(user_input, uuid.uuid4().hex[:8]))
+                return await self.async_step_sources_menu()
+
+        return self.async_show_form(
+            step_id="add_group",
+            data_schema=_group_form_schema(user_input or {}, zones),
+            errors=errors,
+        )
+
+    async def async_step_add_preset(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        errors: dict[str, str] = {}
+        zones = list(self._data.get(CONF_ZONE_ENTITIES, []))
+        sources = list(self._data.get(CONF_SOURCES, []))
+        source_configs = self._data.get(CONF_SOURCE_CONFIGS) or {}
+        room_groups = list(self._data.get(CONF_ROOM_GROUPS, []))
+        presets: list[dict[str, Any]] = self._data.setdefault(CONF_PRESETS, [])
+
+        if user_input is not None:
+            errors, resolved_name = _validate_preset(
+                self.hass, user_input, zones, room_groups, source_configs, presets
+            )
+            if not errors:
+                valid_group_ids = {str(g[CONF_GROUP_ID]) for g in room_groups}
+                presets.append(
+                    _clean_preset(
+                        user_input,
+                        uuid.uuid4().hex[:8],
+                        resolved_name,
+                        valid_group_ids,
+                    )
+                )
+                return await self.async_step_sources_menu()
+
+        return self.async_show_form(
+            step_id="add_preset",
+            data_schema=_preset_form_schema(
+                user_input or {}, sources, source_configs, room_groups, zones
+            ),
+            errors=errors,
+        )
+
     @staticmethod
     def async_get_options_flow(
         config_entry: config_entries.ConfigEntry,
@@ -662,11 +1066,13 @@ class WholeHomeAudioConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 
 class WholeHomeAudioOptionsFlow(config_entries.OptionsFlow):
-    """UI options flow for editing hub settings or individual sources."""
+    """UI options flow for editing hub settings, sources, groups, and switches."""
 
     def __init__(self) -> None:
         self._editing_source: str = ""
         self._pending_source_cfg: dict[str, Any] = {}
+        self._editing_group_id: str = ""
+        self._editing_preset_id: str = ""
 
     def _current_cfg(self) -> dict[str, Any]:
         return copy.deepcopy(dict(self.config_entry.options or self.config_entry.data))
@@ -677,7 +1083,9 @@ class WholeHomeAudioOptionsFlow(config_entries.OptionsFlow):
         cfg = self._current_cfg()
         sources = list(cfg.get(CONF_SOURCES, []))
         menu_options = (
-            ["amp_settings", "configure_source"] if sources else ["amp_settings"]
+            ["amp_settings", "configure_source", "groups_menu", "presets_menu"]
+            if sources
+            else ["amp_settings"]
         )
         return self.async_show_menu(
             step_id="init",
@@ -703,6 +1111,7 @@ class WholeHomeAudioOptionsFlow(config_entries.OptionsFlow):
             if not errors:
                 new_zones = list(user_input[CONF_ZONE_ENTITIES])
                 new_zone_set = set(new_zones)
+                new_source_set = set(cleaned_sources)
                 existing[CONF_ZONE_ENTITIES] = new_zones
                 existing[CONF_SOURCES] = cleaned_sources
                 existing[CONF_IDLE_TIMEOUT_S] = float(
@@ -735,6 +1144,43 @@ class WholeHomeAudioOptionsFlow(config_entries.OptionsFlow):
                             sc.pop(CONF_BACKING_PLAYER, None)
                         pruned_sc[src] = sc
                 existing[CONF_SOURCE_CONFIGS] = pruned_sc
+
+                pruned_groups: list[dict[str, Any]] = []
+                valid_group_ids: set[str] = set()
+                for grp in existing.get(CONF_ROOM_GROUPS) or []:
+                    if not isinstance(grp, dict):
+                        continue
+                    kept_zones = [
+                        z for z in grp.get(CONF_ZONE_ENTITIES, []) if z in new_zone_set
+                    ]
+                    if not kept_zones:
+                        continue
+                    updated_grp = dict(grp)
+                    updated_grp[CONF_ZONE_ENTITIES] = kept_zones
+                    pruned_groups.append(updated_grp)
+                    valid_group_ids.add(str(updated_grp[CONF_GROUP_ID]))
+                existing[CONF_ROOM_GROUPS] = pruned_groups
+
+                pruned_presets: list[dict[str, Any]] = []
+                for preset in existing.get(CONF_PRESETS) or []:
+                    if not isinstance(preset, dict):
+                        continue
+                    if preset.get(CONF_SOURCE_NAME) not in new_source_set:
+                        continue
+                    updated_preset = dict(preset)
+                    gid = str(updated_preset.get(CONF_GROUP_ID) or "")
+                    if gid and gid not in valid_group_ids:
+                        updated_preset.pop(CONF_GROUP_ID, None)
+                        gid = ""
+                    kept_zones = [
+                        z for z in updated_preset.get(CONF_ZONE_ENTITIES, []) if z in new_zone_set
+                    ]
+                    updated_preset[CONF_ZONE_ENTITIES] = kept_zones
+                    if not gid and not kept_zones:
+                        continue
+                    pruned_presets.append(updated_preset)
+                existing[CONF_PRESETS] = pruned_presets
+
                 return self.async_create_entry(title="", data=existing)
 
         return self.async_show_form(
@@ -819,4 +1265,264 @@ class WholeHomeAudioOptionsFlow(config_entries.OptionsFlow):
             data_schema=_power_schema(defaults),
             errors=errors,
             description_placeholders={"source": self._editing_source},
+        )
+
+    # -- reusable room groups -----------------------------------------------
+
+    async def async_step_groups_menu(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        cfg = self._current_cfg()
+        groups = list(cfg.get(CONF_ROOM_GROUPS) or [])
+        if not groups:
+            return await self.async_step_add_group()
+        return self.async_show_menu(
+            step_id="groups_menu",
+            menu_options=["add_group", "edit_group", "remove_group"],
+            description_placeholders={"groups": _groups_summary(groups)},
+        )
+
+    async def async_step_add_group(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        errors: dict[str, str] = {}
+        cfg = self._current_cfg()
+        zones = list(cfg.get(CONF_ZONE_ENTITIES, []))
+        groups: list[dict[str, Any]] = cfg.setdefault(CONF_ROOM_GROUPS, [])
+
+        if user_input is not None:
+            errors = _validate_group(user_input, zones, groups)
+            if not errors:
+                groups.append(_clean_group(user_input, uuid.uuid4().hex[:8]))
+                return self.async_create_entry(title="", data=cfg)
+
+        return self.async_show_form(
+            step_id="add_group",
+            data_schema=_group_form_schema(user_input or {}, zones),
+            errors=errors,
+        )
+
+    async def async_step_edit_group(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        cfg = self._current_cfg()
+        groups = list(cfg.get(CONF_ROOM_GROUPS) or [])
+        if not groups:
+            return await self.async_step_add_group()
+        if len(groups) == 1 and user_input is None:
+            self._editing_group_id = str(groups[0][CONF_GROUP_ID])
+            return await self.async_step_edit_group_form()
+        if user_input is not None:
+            self._editing_group_id = str(user_input[CONF_GROUP_ID])
+            return await self.async_step_edit_group_form()
+        return self.async_show_form(
+            step_id="edit_group",
+            data_schema=_select_group_schema(groups),
+        )
+
+    async def async_step_edit_group_form(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        errors: dict[str, str] = {}
+        cfg = self._current_cfg()
+        zones = list(cfg.get(CONF_ZONE_ENTITIES, []))
+        groups: list[dict[str, Any]] = cfg.setdefault(CONF_ROOM_GROUPS, [])
+        idx = next(
+            (i for i, g in enumerate(groups) if g.get(CONF_GROUP_ID) == self._editing_group_id),
+            None,
+        )
+        if idx is None:
+            return await self.async_step_groups_menu()
+
+        if user_input is not None:
+            errors = _validate_group(
+                user_input, zones, groups, editing_group_id=self._editing_group_id
+            )
+            if not errors:
+                groups[idx] = _clean_group(user_input, self._editing_group_id)
+                return self.async_create_entry(title="", data=cfg)
+            defaults = user_input
+        else:
+            defaults = groups[idx]
+
+        return self.async_show_form(
+            step_id="edit_group_form",
+            data_schema=_group_form_schema(defaults, zones),
+            errors=errors,
+        )
+
+    async def async_step_remove_group(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        cfg = self._current_cfg()
+        groups: list[dict[str, Any]] = list(cfg.get(CONF_ROOM_GROUPS) or [])
+        if not groups:
+            return await self.async_step_groups_menu()
+        if user_input is not None:
+            target_id = str(user_input[CONF_GROUP_ID])
+            removed = _group_by_id(groups, target_id)
+            removed_zones = list(removed.get(CONF_ZONE_ENTITIES) or []) if removed else []
+            cfg[CONF_ROOM_GROUPS] = [
+                g for g in groups if g.get(CONF_GROUP_ID) != target_id
+            ]
+            # Preserve any switch that referenced the deleted group by snapshotting its rooms.
+            updated_presets: list[dict[str, Any]] = []
+            for preset in cfg.get(CONF_PRESETS) or []:
+                p = dict(preset)
+                if p.get(CONF_GROUP_ID) == target_id:
+                    p.pop(CONF_GROUP_ID, None)
+                    p[CONF_ZONE_ENTITIES] = list(
+                        dict.fromkeys([*removed_zones, *(p.get(CONF_ZONE_ENTITIES) or [])])
+                    )
+                updated_presets.append(p)
+            cfg[CONF_PRESETS] = updated_presets
+            return self.async_create_entry(title="", data=cfg)
+        return self.async_show_form(
+            step_id="remove_group",
+            data_schema=_select_group_schema(groups),
+        )
+
+    # -- opt-in room/group + source switches --------------------------------
+
+    async def async_step_presets_menu(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        cfg = self._current_cfg()
+        presets = list(cfg.get(CONF_PRESETS) or [])
+        if not presets:
+            return await self.async_step_add_preset()
+        summary = _presets_summary(
+            presets,
+            cfg.get(CONF_SOURCE_CONFIGS) or {},
+            list(cfg.get(CONF_ROOM_GROUPS) or []),
+        )
+        return self.async_show_menu(
+            step_id="presets_menu",
+            menu_options=["add_preset", "edit_preset", "remove_preset"],
+            description_placeholders={"presets": summary},
+        )
+
+    async def async_step_add_preset(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        errors: dict[str, str] = {}
+        cfg = self._current_cfg()
+        zones = list(cfg.get(CONF_ZONE_ENTITIES, []))
+        sources = list(cfg.get(CONF_SOURCES, []))
+        source_configs = cfg.get(CONF_SOURCE_CONFIGS) or {}
+        room_groups = list(cfg.get(CONF_ROOM_GROUPS) or [])
+        presets: list[dict[str, Any]] = cfg.setdefault(CONF_PRESETS, [])
+
+        if user_input is not None:
+            errors, resolved_name = _validate_preset(
+                self.hass, user_input, zones, room_groups, source_configs, presets
+            )
+            if not errors:
+                valid_group_ids = {str(g[CONF_GROUP_ID]) for g in room_groups}
+                presets.append(
+                    _clean_preset(
+                        user_input,
+                        uuid.uuid4().hex[:8],
+                        resolved_name,
+                        valid_group_ids,
+                    )
+                )
+                return self.async_create_entry(title="", data=cfg)
+
+        return self.async_show_form(
+            step_id="add_preset",
+            data_schema=_preset_form_schema(
+                user_input or {}, sources, source_configs, room_groups, zones
+            ),
+            errors=errors,
+        )
+
+    async def async_step_edit_preset(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        cfg = self._current_cfg()
+        presets = list(cfg.get(CONF_PRESETS) or [])
+        if not presets:
+            return await self.async_step_add_preset()
+        if len(presets) == 1 and user_input is None:
+            self._editing_preset_id = str(presets[0][CONF_PRESET_ID])
+            return await self.async_step_edit_preset_form()
+        if user_input is not None:
+            self._editing_preset_id = str(user_input[CONF_PRESET_ID])
+            return await self.async_step_edit_preset_form()
+        return self.async_show_form(
+            step_id="edit_preset",
+            data_schema=_select_preset_schema(
+                presets,
+                cfg.get(CONF_SOURCE_CONFIGS) or {},
+                list(cfg.get(CONF_ROOM_GROUPS) or []),
+            ),
+        )
+
+    async def async_step_edit_preset_form(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        errors: dict[str, str] = {}
+        cfg = self._current_cfg()
+        zones = list(cfg.get(CONF_ZONE_ENTITIES, []))
+        sources = list(cfg.get(CONF_SOURCES, []))
+        source_configs = cfg.get(CONF_SOURCE_CONFIGS) or {}
+        room_groups = list(cfg.get(CONF_ROOM_GROUPS) or [])
+        presets: list[dict[str, Any]] = cfg.setdefault(CONF_PRESETS, [])
+        idx = next(
+            (i for i, p in enumerate(presets) if p.get(CONF_PRESET_ID) == self._editing_preset_id),
+            None,
+        )
+        if idx is None:
+            return await self.async_step_presets_menu()
+
+        if user_input is not None:
+            errors, resolved_name = _validate_preset(
+                self.hass,
+                user_input,
+                zones,
+                room_groups,
+                source_configs,
+                presets,
+                editing_preset_id=self._editing_preset_id,
+            )
+            if not errors:
+                valid_group_ids = {str(g[CONF_GROUP_ID]) for g in room_groups}
+                presets[idx] = _clean_preset(
+                    user_input,
+                    self._editing_preset_id,
+                    resolved_name,
+                    valid_group_ids,
+                )
+                return self.async_create_entry(title="", data=cfg)
+            defaults = user_input
+        else:
+            defaults = presets[idx]
+
+        return self.async_show_form(
+            step_id="edit_preset_form",
+            data_schema=_preset_form_schema(
+                defaults, sources, source_configs, room_groups, zones
+            ),
+            errors=errors,
+        )
+
+    async def async_step_remove_preset(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        cfg = self._current_cfg()
+        presets: list[dict[str, Any]] = list(cfg.get(CONF_PRESETS) or [])
+        if not presets:
+            return await self.async_step_presets_menu()
+        if user_input is not None:
+            target_id = str(user_input[CONF_PRESET_ID])
+            cfg[CONF_PRESETS] = [p for p in presets if p.get(CONF_PRESET_ID) != target_id]
+            return self.async_create_entry(title="", data=cfg)
+        return self.async_show_form(
+            step_id="remove_preset",
+            data_schema=_select_preset_schema(
+                presets,
+                cfg.get(CONF_SOURCE_CONFIGS) or {},
+                list(cfg.get(CONF_ROOM_GROUPS) or []),
+            ),
         )

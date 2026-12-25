@@ -25,6 +25,7 @@ from whole_home_audio.const import (  # noqa: E402
     all_zones_off_unique_id,
     hub_device_identifier,
     join_switch_unique_id,
+    preset_switch_unique_id,
     source_device_identifier,
     stream_unique_id,
 )
@@ -32,6 +33,8 @@ from whole_home_audio.coordinator import (  # noqa: E402
     AudioHub,
     EntitySnapshot,
     HubSettings,
+    PresetSettings,
+    RoomGroupSettings,
     StreamCoordinator,
     StreamSettings,
 )
@@ -729,6 +732,8 @@ def test_registry_identifier_helpers_are_distinct():
         eid, "Source 1", "media_player.kitchen"
     ) != join_switch_unique_id(eid, "Source 2", "media_player.kitchen")
     assert all_zones_off_unique_id(eid) != stream_unique_id(eid, "all_zones_off")
+    assert preset_switch_unique_id(eid, "p1") != preset_switch_unique_id(eid, "p2")
+    assert preset_switch_unique_id(eid, "p1") != all_zones_off_unique_id(eid)
 
 
 def test_parse_airplay_host_variants():
@@ -867,3 +872,187 @@ async def test_airplay_monitor_consecutive_failures_trigger_idle_sleep():
     assert coord.airplay_active is False
     assert ha.get_state("media_player.kitchen").state == "off"
     await coord.shutdown()
+
+
+async def test_audio_hub_volume_persistence_roundtrip():
+    ha1 = FakeHaAdapter()
+    ha1.set_state("media_player.kitchen", "on", source="AirPlay", volume_level=0.28)
+    ha1.set_state("media_player.back_porch", "on", source="Vinyl", volume_level=0.62)
+    ha1.set_state("media_player.master_bedroom", "off")
+
+    saves = 0
+
+    def _on_save() -> None:
+        nonlocal saves
+        saves += 1
+
+    hub1 = AudioHub(
+        HubSettings(
+            hub_name="Monoprice",
+            zone_entities=ZONES,
+            streams=(
+                _settings(stream_name="AirPlay", source_name="AirPlay"),
+                _settings(stream_name="Vinyl", source_name="Vinyl", backing_player=""),
+            ),
+        ),
+        ha1,
+        on_volumes_changed=_on_save,
+    )
+    hub1.remember_zone_volume("media_player.kitchen")
+    hub1.remember_zone_volume("media_player.back_porch")
+    assert saves == 2
+
+    # Unchanged reading does not trigger redundant storage writes.
+    hub1.remember_zone_volume("media_player.kitchen")
+    assert saves == 2
+
+    saved_snapshot = hub1.zone_volumes()
+    assert saved_snapshot == {
+        "media_player.kitchen": 0.28,
+        "media_player.back_porch": 0.62,
+    }
+    await hub1.shutdown()
+
+    # Simulate HA restart: all zones are OFF; restore persisted snapshot + ignore junk.
+    ha2 = FakeHaAdapter()
+    for zone in ZONES:
+        ha2.set_state(zone, "off")
+    hub2 = AudioHub(
+        HubSettings(
+            hub_name="Monoprice",
+            zone_entities=ZONES,
+            streams=(
+                _settings(stream_name="AirPlay", source_name="AirPlay", max_volume=0.55),
+                _settings(
+                    stream_name="Vinyl",
+                    source_name="Vinyl",
+                    backing_player="",
+                    max_volume=0.55,
+                ),
+            ),
+        ),
+        ha2,
+    )
+    hub2.restore_zone_volumes(
+        {
+            **saved_snapshot,
+            "media_player.unconfigured": 0.9,
+            "media_player.master_bedroom": 0.0,
+        }
+    )
+
+    # Kitchen restores 0.28; Back Porch restores 0.62 clamped to max_volume=0.55;
+    # Master Bedroom (never saved) falls back to startup_volume=0.35.
+    await hub2.get_stream("AirPlay").join_zones(ZONES)
+    assert ha2.get_state("media_player.kitchen").attributes["volume_level"] == 0.28
+    assert ha2.get_state("media_player.back_porch").attributes["volume_level"] == 0.55
+    assert ha2.get_state("media_player.master_bedroom").attributes["volume_level"] == 0.35
+    await hub2.shutdown()
+
+
+async def test_audio_hub_preset_switches_state_groups_exclusive_and_deactivate():
+    ha = FakeHaAdapter()
+    ha.set_state("media_player.kitchen", "off")
+    ha.set_state("media_player.back_porch", "on", source="AirPlay", volume_level=0.50)
+    ha.set_state("media_player.master_bedroom", "on", source="Vinyl", volume_level=0.45)
+
+    saves = 0
+
+    def _on_save() -> None:
+        nonlocal saves
+        saves += 1
+
+    hub = AudioHub(
+        HubSettings(
+            hub_name="Monoprice",
+            zone_entities=ZONES,
+            streams=(
+                _settings(
+                    stream_name="AirPlay",
+                    source_name="AirPlay",
+                    idle_timeout_s=0.05,
+                    max_volume=0.65,
+                ),
+                _settings(
+                    stream_name="Vinyl",
+                    source_name="Vinyl",
+                    backing_player="",
+                    max_volume=0.65,
+                ),
+            ),
+            room_groups=(
+                RoomGroupSettings(
+                    group_id="g_all",
+                    name="All Rooms",
+                    zone_entities=ZONES,
+                ),
+                RoomGroupSettings(
+                    group_id="g_main",
+                    name="Main Living",
+                    zone_entities=("media_player.kitchen", "media_player.back_porch"),
+                ),
+            ),
+            presets=(
+                PresetSettings(
+                    preset_id="all_airplay",
+                    name="All Rooms AirPlay",
+                    source_name="AirPlay",
+                    zone_entities=ZONES,
+                    group_id="g_all",
+                    volume=None,
+                    exclusive=False,
+                ),
+                PresetSettings(
+                    preset_id="dinner_vinyl",
+                    name="Main Living Vinyl",
+                    source_name="Vinyl",
+                    zone_entities=("media_player.kitchen", "media_player.back_porch"),
+                    group_id="g_main",
+                    volume=0.80,  # capped by max_volume=0.65
+                    exclusive=True,
+                ),
+            ),
+        ),
+        ha,
+        on_volumes_changed=_on_save,
+    )
+
+    # Initially only back_porch is on AirPlay -> all_airplay is NOT active (ALL semantics).
+    assert hub.is_preset_active("all_airplay") is False
+    assert hub.preset_active_zones("all_airplay") == ["media_player.back_porch"]
+    assert hub.is_preset_active("dinner_vinyl") is False
+
+    # Arm AirPlay idle sleep timer, then turn ON All Rooms AirPlay -> cancels timer + joins all.
+    airplay = hub.get_stream("AirPlay")
+    await airplay.handle_backing_state("playing", "paused")
+    await hub.activate_preset("all_airplay")
+    await asyncio.sleep(0.08)
+    assert hub.is_preset_active("all_airplay") is True
+    assert airplay.active_zones() == list(ZONES)
+    assert ha.get_state("media_player.kitchen").attributes["volume_level"] == 0.35
+    assert ha.get_state("media_player.back_porch").attributes["volume_level"] == 0.50
+
+    # Turn ON Main Living Vinyl (exclusive + volume override 0.80 -> capped to 0.65):
+    # turns OFF master_bedroom and sets kitchen & back_porch to Vinyl @ 0.65.
+    await hub.activate_preset("dinner_vinyl")
+    assert hub.is_preset_active("dinner_vinyl") is True
+    assert hub.is_preset_active("all_airplay") is False
+    assert ha.get_state("media_player.master_bedroom").state == "off"
+    assert hub.get_stream("Vinyl").active_zones() == [
+        "media_player.kitchen",
+        "media_player.back_porch",
+    ]
+    assert ha.get_state("media_player.kitchen").attributes["volume_level"] == 0.65
+    assert ha.get_state("media_player.back_porch").attributes["volume_level"] == 0.65
+    assert saves >= 1
+    assert hub.zone_volumes()["media_player.kitchen"] == 0.65
+
+    # Switch back_porch to AirPlay -> dinner_vinyl flips OFF; turning dinner_vinyl OFF
+    # powers down only kitchen (still on Vinyl) and leaves back_porch (on AirPlay) running!
+    await airplay.join_zones(["media_player.back_porch"])
+    assert hub.is_preset_active("dinner_vinyl") is False
+    await hub.deactivate_preset("dinner_vinyl")
+    assert ha.get_state("media_player.kitchen").state == "off"
+    assert ha.get_state("media_player.back_porch").state == "on"
+    assert ha.get_state("media_player.back_porch").attributes["source"] == "AirPlay"
+    await hub.shutdown()

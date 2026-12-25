@@ -43,7 +43,7 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    hub: AudioHub = entry.runtime_data
+    hub: AudioHub = entry.runtime_data.hub
     async_add_entities(
         [StreamMediaPlayer(entry, coord) for coord in hub.all_streams()]
     )

@@ -45,7 +45,8 @@ One integration entry manages all rooms and inputs on that amplifier.
   `0` = immediate).
 - **Default wake volume (`0.0–1.0`):** fallback volume when waking a room that
   does not yet have a remembered level. Once a room has been played, its last
-  non-zero volume is restored automatically across wakes and source changes.
+  non-zero volume is persisted across wakes, source changes, and Home Assistant
+  restarts.
 - **Maximum allowed volume cap (`0.05–1.0`):** optional safety ceiling applied
   to wakes and coordinated volume adjustments (e.g. `0.75`).
 - **Volume behavior (`volume_mode`):**
@@ -54,8 +55,11 @@ One integration entry manages all rooms and inputs on that amplifier.
   - **Sync**: flattens all joined rooms to the same volume level.
   - **Independent**: disables coordinated volume changes so each room is
     controlled individually (hides each source's master volume slider).
-- **Create per-zone join switches:** creates one `switch` per room on each
-  enabled source for single-tap joining/leaving.
+- **Automatically create switches for every room × every source:** OFF by
+  default so Home Assistant isn't cluttered with unused room/input pairs; create
+  only the exact room or room-group switches you want via **Room groups** and
+  **Opt-in room/group + source switches**. Turn this ON only if you prefer a
+  full matrix of per-room switches for every source.
 
 ### Step 3 — Optional per-source settings
 All selected sources are ready immediately—click **Finish setup**, or choose
@@ -65,12 +69,13 @@ All selected sources are ready immediately—click **Finish setup**, or choose
 - **Backing media player** *(optional)*: the real streamer feeding that input
   (e.g. Chromecast, Apple TV, WiiM, `shairport-sync`). Leave blank for analog
   sources like a turntable or receivers that don't expose live playback state.
-- **AirPlay 2 host / IP** *(optional)*: IP address or hostname (default port
-  `7000`, e.g. `192.168.1.50`) of an AirPlay 2 receiver such as an **AirPort
+- **AirPlay 2 IP address** *(optional)*: local IP address (e.g. `192.168.1.50`,
+  or `ip:port` if not port `7000`) of an AirPlay 2 receiver such as an **AirPort
   Express 2nd Gen (firmware 7.8+)**. Whole Home Audio polls its RTSP `/info`
   `statusFlags` (`0x800`) to detect active AirPlay sessions directly—enabling
   auto-wake, auto-sleep, and `playing` state even when HA's `apple_tv`
-  integration stays `idle`.
+  integration stays `idle`. *(Note: AirPort Express `/info` exposes active
+  playback state, not live iPhone volume or track metadata.)*
 - **Auto-wake zones** *(optional)*: subset of amp rooms to power on
   automatically when the backing player enters `playing` (or when `turn_on` is
   called on the source).
@@ -84,9 +89,14 @@ All selected sources are ready immediately—click **Finish setup**, or choose
     still on this source once draw stays at or below the OFF threshold for the
     delay (`1W` / `60s`). Must be lower than the ON threshold.
 
-Edit hub settings or individual sources anytime via **Settings → Devices &
-Services → Whole Home Audio → Configure**. Removing a source or zone
-automatically cleans up its obsolete entities and devices on reload.
+Edit hub settings, individual sources, **Room groups** (define reusable room
+sets like *Downstairs*, *Outside*, or *All Rooms* once), or **Opt-in room/group
++ source switches** (stateful switches like *Downstairs AirPlay* or *Kitchen
+Vinyl*, with auto-naming, optional volume override, and exclusive "turn off
+other rooms" mode) anytime via **Settings → Devices & Services → Whole Home
+Audio → Configure**. Editing a room group automatically updates every switch
+linked to it, and removing a source, zone, or switch automatically cleans up
+obsolete entities and devices on reload.
 
 ## 3. Entities & services created
 
@@ -94,6 +104,10 @@ For one amplifier hub entry (e.g. `Monoprice` with `AirPlay` and `Vinyl`), Home
 Assistant creates:
 - **Hub device (`Monoprice`):**
   - `button.monoprice_all_zones_off` — powers off every configured amp zone.
+  - `switch.monoprice_<combo>` — one stateful switch per opt-in room/group +
+    source combo you configure (shows ON when all rooms in that switch are on
+    its source; turning ON joins them, turning OFF powers off whichever of them
+    are still on that source).
 - **One child device per enabled source (e.g. `AirPlay`, `Vinyl`):**
   - `media_player.<source>` — proxies playback state, metadata, and transport
     controls from its backing player; supports `media_player.join` / `unjoin`

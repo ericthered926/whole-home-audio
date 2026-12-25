@@ -19,6 +19,18 @@ CONF_ZONE_ENTITIES = "zone_entities"
 CONF_SOURCES = "sources"
 CONF_SOURCES_TEXT = "sources_text"
 CONF_SOURCE_CONFIGS = "source_configs"
+CONF_ROOM_GROUPS = "room_groups"
+CONF_PRESETS = "presets"
+
+# Per-room-group config keys
+CONF_GROUP_ID = "group_id"
+CONF_GROUP_NAME = "group_name"
+
+# Per-preset switch config keys
+CONF_PRESET_ID = "preset_id"
+CONF_PRESET_NAME = "preset_name"
+CONF_PRESET_VOLUME = "preset_volume"
+CONF_PRESET_EXCLUSIVE = "preset_exclusive"
 
 # Per-source config keys (and shared defaults where applicable)
 CONF_SOURCE_NAME = "source_name"
@@ -52,7 +64,7 @@ DEFAULT_IDLE_TIMEOUT_S = 900.0
 DEFAULT_STARTUP_VOLUME = 0.35
 DEFAULT_MAX_VOLUME = 1.0
 DEFAULT_VOLUME_MODE = VOLUME_MODE_RELATIVE
-DEFAULT_CREATE_JOIN_SWITCHES = True
+DEFAULT_CREATE_JOIN_SWITCHES = False
 DEFAULT_POWER_ON_WATTS = 5.0
 DEFAULT_POWER_OFF_WATTS = 1.0
 DEFAULT_POWER_ON_DEBOUNCE_S = 10.0
@@ -89,3 +101,8 @@ def join_switch_unique_id(entry_id: str, source_name: str, zone_entity_id: str) 
 def all_zones_off_unique_id(entry_id: str) -> str:
     """Return the unique_id for the hub-level All Zones Off button entity."""
     return f"{entry_id}::all_zones_off"
+
+
+def preset_switch_unique_id(entry_id: str, preset_id: str) -> str:
+    """Return the unique_id for a hub-level opt-in room/group + source switch."""
+    return f"{entry_id}::preset_switch::{preset_id}"
