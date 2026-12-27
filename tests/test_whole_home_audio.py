@@ -1078,3 +1078,207 @@ def test_preferred_address_skips_link_local():
     assert preferred_address(["169.254.2.181", "192.0.2.50"]) == "192.0.2.50"
     assert preferred_address(["169.254.2.181"]) == "169.254.2.181"
     assert preferred_address(["fe80::1%2", "2001:db8::1"]) == "2001:db8::1"
+
+
+def _load_config_flow(monkeypatch: pytest.MonkeyPatch):
+    """Load config_flow.py with lightweight HA/voluptuous stubs (no HA Core needed)."""
+    import importlib.util
+
+    class _Marker:
+        def __init__(self, key: str, **kwargs: Any) -> None:
+            self.schema = key
+            self.kwargs = kwargs
+
+    class _Schema:
+        def __init__(self, schema: dict[Any, Any]) -> None:
+            self.schema = schema
+
+    vol_mod = types.ModuleType("voluptuous")
+    vol_mod.Schema = _Schema  # type: ignore[attr-defined]
+    vol_mod.Optional = _Marker  # type: ignore[attr-defined]
+    vol_mod.Required = _Marker  # type: ignore[attr-defined]
+
+    class _ConfigFlow:
+        def __init_subclass__(cls, **kwargs: Any) -> None:
+            super().__init_subclass__()
+
+    class _OptionsFlow:
+        pass
+
+    class _Selector:
+        def __init__(self, config: Any = None) -> None:
+            self.config = config
+
+    class _SelectorConfig(dict):
+        pass
+
+    ha_mod = types.ModuleType("homeassistant")
+    ce_mod = types.ModuleType("homeassistant.config_entries")
+    ce_mod.ConfigFlow = _ConfigFlow  # type: ignore[attr-defined]
+    ce_mod.OptionsFlow = _OptionsFlow  # type: ignore[attr-defined]
+    core_mod = types.ModuleType("homeassistant.core")
+    core_mod.HomeAssistant = object  # type: ignore[attr-defined]
+    helpers_mod = types.ModuleType("homeassistant.helpers")
+    er_mod = types.ModuleType("homeassistant.helpers.entity_registry")
+    sel_mod = types.ModuleType("homeassistant.helpers.selector")
+    for name in ("EntitySelector", "NumberSelector", "SelectSelector", "TextSelector"):
+        setattr(sel_mod, name, type(name, (_Selector,), {}))
+    for name in ("EntitySelectorConfig", "NumberSelectorConfig", "SelectSelectorConfig"):
+        setattr(sel_mod, name, _SelectorConfig)
+    helpers_mod.entity_registry = er_mod  # type: ignore[attr-defined]
+    helpers_mod.selector = sel_mod  # type: ignore[attr-defined]
+    ha_mod.config_entries = ce_mod  # type: ignore[attr-defined]
+    ha_mod.core = core_mod  # type: ignore[attr-defined]
+    ha_mod.helpers = helpers_mod  # type: ignore[attr-defined]
+
+    for mod_name, mod in (
+        ("voluptuous", vol_mod),
+        ("homeassistant", ha_mod),
+        ("homeassistant.config_entries", ce_mod),
+        ("homeassistant.core", core_mod),
+        ("homeassistant.helpers", helpers_mod),
+        ("homeassistant.helpers.entity_registry", er_mod),
+        ("homeassistant.helpers.selector", sel_mod),
+    ):
+        monkeypatch.setitem(sys.modules, mod_name, mod)
+
+    spec = importlib.util.spec_from_file_location(
+        "whole_home_audio.config_flow", _PKG_DIR / "config_flow.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "whole_home_audio.config_flow", module)
+    spec.loader.exec_module(module)
+    return module
+
+
+async def test_airplay_discovery_accepts_zeroconf_kwarg_and_cancels(monkeypatch):
+    """Regression: python-zeroconf fires handlers with zeroconf=..., not zc=..."""
+    cf = _load_config_flow(monkeypatch)
+    monkeypatch.setattr(cf, "_AIRPLAY_DISCOVERY_WAIT_S", 0.0)
+
+    cancelled = False
+    fake_zc = object()
+
+    class _ServiceStateChange:
+        Added = "Added"
+        Updated = "Updated"
+        Removed = "Removed"
+
+    class _IPVersion:
+        V4Only = "v4"
+
+    class _FakeBrowser:
+        def __init__(self, zc: Any, types_: list[str], handlers: list[Any]) -> None:
+            # Mirror python-zeroconf Signal.fire keyword arguments synchronously.
+            for handler in handlers:
+                handler(
+                    zeroconf=zc,
+                    service_type=types_[0],
+                    name="Living Room._airplay._tcp.local.",
+                    state_change=_ServiceStateChange.Added,
+                )
+
+        async def async_cancel(self) -> None:
+            nonlocal cancelled
+            cancelled = True
+
+    class _FakeServiceInfo:
+        def __init__(self, service_type: str, service_name: str) -> None:
+            self.port = 7000
+            self.properties = {b"model": b"AirPort10,115"}
+
+        async def async_request(self, zc: Any, timeout: int = 1000) -> bool:
+            assert zc is fake_zc
+            return True
+
+        def parsed_addresses(self, version: Any = None) -> list[str]:
+            return ["169.254.2.181", "192.0.2.50"]
+
+    ha_comp = types.ModuleType("homeassistant.components")
+    ha_zc = types.ModuleType("homeassistant.components.zeroconf")
+
+    async def _get_instance(hass: Any) -> Any:
+        return types.SimpleNamespace(zeroconf=fake_zc)
+
+    ha_zc.async_get_async_instance = _get_instance  # type: ignore[attr-defined]
+    ha_comp.zeroconf = ha_zc  # type: ignore[attr-defined]
+    zc_mod = types.ModuleType("zeroconf")
+    zc_mod.IPVersion = _IPVersion  # type: ignore[attr-defined]
+    zc_mod.ServiceStateChange = _ServiceStateChange  # type: ignore[attr-defined]
+    zc_async = types.ModuleType("zeroconf.asyncio")
+    zc_async.AsyncServiceBrowser = _FakeBrowser  # type: ignore[attr-defined]
+    zc_async.AsyncServiceInfo = _FakeServiceInfo  # type: ignore[attr-defined]
+
+    for mod_name, mod in (
+        ("homeassistant.components", ha_comp),
+        ("homeassistant.components.zeroconf", ha_zc),
+        ("zeroconf", zc_mod),
+        ("zeroconf.asyncio", zc_async),
+    ):
+        monkeypatch.setitem(sys.modules, mod_name, mod)
+
+    options = await cf._async_discover_airplay_options(None)
+    assert cancelled is True
+    assert options == [
+        {"value": "192.0.2.50", "label": "Living Room — 192.0.2.50 (AirPort10,115)"}
+    ]
+
+
+async def test_airplay_discovery_falls_back_to_empty_on_browser_error(monkeypatch):
+    cf = _load_config_flow(monkeypatch)
+    monkeypatch.setattr(cf, "_AIRPLAY_DISCOVERY_WAIT_S", 0.0)
+
+    class _BoomBrowser:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            raise RuntimeError("zeroconf exploded")
+
+    ha_comp = types.ModuleType("homeassistant.components")
+    ha_zc = types.ModuleType("homeassistant.components.zeroconf")
+
+    async def _get_instance(hass: Any) -> Any:
+        return types.SimpleNamespace(zeroconf=object())
+
+    ha_zc.async_get_async_instance = _get_instance  # type: ignore[attr-defined]
+    ha_comp.zeroconf = ha_zc  # type: ignore[attr-defined]
+    zc_mod = types.ModuleType("zeroconf")
+    zc_mod.IPVersion = object  # type: ignore[attr-defined]
+    zc_mod.ServiceStateChange = object  # type: ignore[attr-defined]
+    zc_async = types.ModuleType("zeroconf.asyncio")
+    zc_async.AsyncServiceBrowser = _BoomBrowser  # type: ignore[attr-defined]
+    zc_async.AsyncServiceInfo = object  # type: ignore[attr-defined]
+
+    for mod_name, mod in (
+        ("homeassistant.components", ha_comp),
+        ("homeassistant.components.zeroconf", ha_zc),
+        ("zeroconf", zc_mod),
+        ("zeroconf.asyncio", zc_async),
+    ):
+        monkeypatch.setitem(sys.modules, mod_name, mod)
+
+    assert await cf._async_discover_airplay_options(None) == []
+
+
+def test_source_schema_uses_text_selector_when_no_receivers_found(monkeypatch):
+    cf = _load_config_flow(monkeypatch)
+    sel = sys.modules["homeassistant.helpers.selector"]
+
+    schema_empty = cf._source_schema(
+        {"airplay_host": "192.0.2.50", "wake_zones": None},
+        list(ZONES),
+        [],
+    )
+    fields_empty = {k.schema: v for k, v in schema_empty.schema.items()}
+    assert isinstance(fields_empty["airplay_host"], sel.TextSelector)
+
+    schema_found = cf._source_schema(
+        {"airplay_host": "192.0.2.50"},
+        list(ZONES),
+        [{"value": "192.0.2.99", "label": "Living Room — 192.0.2.99"}],
+    )
+    fields_found = {k.schema: v for k, v in schema_found.schema.items()}
+    assert isinstance(fields_found["airplay_host"], sel.SelectSelector)
+    assert [o["value"] for o in fields_found["airplay_host"].config["options"]] == [
+        "192.0.2.50",
+        "192.0.2.99",
+    ]

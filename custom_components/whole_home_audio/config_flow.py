@@ -71,7 +71,7 @@ async def _async_discover_airplay_options(
     discovered_names: set[str] = set()
 
     def _on_service_change(
-        zc: Any,
+        zeroconf: Any,
         service_type: str,
         name: str,
         state_change: Any,
@@ -79,15 +79,20 @@ async def _async_discover_airplay_options(
         if state_change is not ServiceStateChange.Removed:
             discovered_names.add(name)
 
-    browser = AsyncServiceBrowser(
-        aiozc.zeroconf,
-        [_AIRPLAY_SERVICE_TYPE],
-        handlers=[_on_service_change],
-    )
+    browser: Any = None
     try:
+        browser = AsyncServiceBrowser(
+            aiozc.zeroconf,
+            [_AIRPLAY_SERVICE_TYPE],
+            handlers=[_on_service_change],
+        )
         await asyncio.sleep(_AIRPLAY_DISCOVERY_WAIT_S)
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.debug("AirPlay Zeroconf discovery failed: %s", err)
+        return []
     finally:
-        await browser.async_cancel()
+        if browser is not None:
+            await browser.async_cancel()
 
     if not discovered_names:
         return []
@@ -105,7 +110,10 @@ async def _async_discover_airplay_options(
             return None
         ip = preferred_address(addrs)
         port = info.port or DEFAULT_AIRPLAY_PORT
-        host_val = f"{ip}:{port}" if port != DEFAULT_AIRPLAY_PORT else ip
+        if port != DEFAULT_AIRPLAY_PORT:
+            host_val = f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+        else:
+            host_val = ip
         friendly = service_name.removesuffix(f".{_AIRPLAY_SERVICE_TYPE}")
         props = info.properties or {}
         raw_model = props.get(b"model")
@@ -236,14 +244,18 @@ def _source_schema(
     current: dict[str, Any], zones: list[str], receivers: list[dict[str, str]]
 ) -> vol.Schema:
     host = current.get(CONF_AIRPLAY_HOST)
-    if host and not _find(receivers, "value", host):
-        receivers = [{"value": host, "label": host}, *receivers]
+    if receivers:
+        if host and not _find(receivers, "value", host):
+            receivers = [{"value": host, "label": host}, *receivers]
+        airplay_field: Any = _choice(receivers, custom_value=True)
+    else:
+        airplay_field = selector.TextSelector()
     return vol.Schema(
         {
-            _optional(CONF_AIRPLAY_HOST, host): _choice(receivers, custom_value=True),
+            _optional(CONF_AIRPLAY_HOST, host): airplay_field,
             vol.Optional(
                 CONF_WAKE_ZONES,
-                default=[z for z in current.get(CONF_WAKE_ZONES, []) if z in zones],
+                default=[z for z in current.get(CONF_WAKE_ZONES) or [] if z in zones],
             ): _rooms(zones),
             _optional(
                 CONF_IDLE_TIMEOUT_S, current.get(CONF_IDLE_TIMEOUT_S)
